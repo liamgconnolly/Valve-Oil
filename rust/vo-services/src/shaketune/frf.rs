@@ -268,6 +268,168 @@ pub fn chirp_h1(moves: &[Move], dir: [f64; 3], t: &[f64], x: &[f64], y: &[f64], 
         .collect()
 }
 
+/// The base-excited second-order plant at f, `P(s) = (2 zeta wn s + wn^2) / (s^2 + 2 zeta wn s + wn^2)`.
+pub fn plant(fn_hz: f64, zeta: f64, f: f64) -> C {
+    let r = f / fn_hz;
+    C::new(1., 2. * zeta * r) / C::new(1. - r * r, 2. * zeta * r)
+}
+
+/// The constant delay between the commanded and the measured acceleration (the accelerometer's filter and the
+/// clock sync), the axis sign, and the steps in the delay where the accelerometer's clock translation jumped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DelayFit {
+    /// The delay before the first step, s.
+    pub tau: f64,
+    /// The phase at 0 Hz before it was snapped to 0 or 180 degrees.
+    pub phi0_deg: f64,
+    /// The measurement reads against the command: phi0 snapped to 180 degrees.
+    pub flipped: bool,
+    /// (print time, change of the delay in s) of each step.
+    pub steps: Vec<(f64, f64)>,
+    pub warnings: Vec<String>,
+}
+
+impl DelayFit {
+    /// The delay at print time t.
+    pub fn delay(&self, t: f64) -> f64 {
+        self.tau
+            + self
+                .steps
+                .iter()
+                .filter(|(at, _)| t >= *at)
+                .map(|(_, d)| d)
+                .sum::<f64>()
+    }
+
+    /// The point's response with the delay and the sign taken out.
+    pub fn correct(&self, p: &Point) -> C {
+        let h = p.h * C::expj(2. * PI * p.f * self.delay(p.t));
+        if self.flipped {
+            h.scale(-1.)
+        } else {
+            h
+        }
+    }
+}
+
+/// The delay is fitted from this frequency up to DELAY_TOP times the resonance, where the plant's phase is small
+/// and known, on points of at least MIN_CYCLES cycles and MIN_COHERENCE.
+const DELAY_LOW: f64 = 12.;
+const DELAY_TOP: f64 = 0.6;
+const MIN_CYCLES: usize = 8;
+const MIN_COHERENCE: f64 = 0.9;
+/// A jump in the clock translation larger than this, s, is a step in the delay.
+const STEP_SECONDS: f64 = 0.05e-3;
+/// Points on each side of a step the phase residual finds.
+const STEP_POINTS: usize = 5;
+
+/// Weighted least squares of r = phi0 - 2 pi f tau on (f, r, w), with phi0 given or fitted: (phi0, tau, standard
+/// error of tau, chi^2).
+fn fit_line(pts: &[(f64, f64, f64)], phi0: Option<f64>) -> (f64, f64, f64, f64) {
+    let sum = |g: &dyn Fn(&(f64, f64, f64)) -> f64| pts.iter().map(g).sum::<f64>();
+    let (sw, swf, swff) = (sum(&|p| p.2), sum(&|p| p.2 * p.0), sum(&|p| p.2 * p.0 * p.0));
+    let (swr, swfr) = (sum(&|p| p.2 * p.1), sum(&|p| p.2 * p.0 * p.1));
+    let (a, b, var_b) = match phi0 {
+        Some(a) => (a, (swfr - a * swf) / swff, 1. / swff),
+        None => {
+            let det = sw * swff - swf * swf;
+            let b = (sw * swfr - swf * swr) / det;
+            ((swr - b * swf) / sw, b, sw / det)
+        }
+    };
+    let chi2 = sum(&|p| p.2 * (p.1 - a - b * p.0).powi(2));
+    (a, -b / (2. * PI), var_b.sqrt() / (2. * PI), chi2)
+}
+
+/// Steps in the clock translation (time base, chip clock, seconds per tick) from one record to the next: where the
+/// new translation puts the chip's clock away from where the last one put it.
+fn timebase_steps(timebase: &[[f64; 3]]) -> Vec<(f64, f64)> {
+    timebase
+        .windows(2)
+        .filter_map(|w| {
+            let [t0, c0, inv0] = w[0];
+            let [t1, c1, _] = w[1];
+            let jump = t1 - (t0 + (c1 - c0) * inv0);
+            (jump.abs() > STEP_SECONDS).then_some((t1, jump))
+        })
+        .collect()
+}
+
+/// The delay, sign and steps from the points between DELAY_LOW and DELAY_TOP times fr, against the plant at fr and
+/// zeta. Steps come from the timebase records; without them, from a sustained shift of the phase residual of more
+/// than 3 standard errors along the sweep. None with fewer than 3 points to fit.
+pub fn fit_delay(points: &[Point], fr: f64, zeta: f64, timebase: Option<&[[f64; 3]]>) -> Option<DelayFit> {
+    let mut band: Vec<&Point> = points
+        .iter()
+        .filter(|p| p.f >= DELAY_LOW && p.f <= DELAY_TOP * fr && p.m >= MIN_CYCLES && p.coh >= MIN_COHERENCE)
+        .collect();
+    if band.len() < 3 {
+        return None;
+    }
+    band.sort_by(|a, b| a.f.total_cmp(&b.f));
+    // (f, unwrapped phase of H / P, weight), and each point's time.
+    let mut pts = vec![];
+    let mut last = 0.;
+    for p in &band {
+        let mut r = (p.h / plant(fr, zeta, p.f)).arg();
+        if !pts.is_empty() {
+            r += 2. * PI * ((last - r) / (2. * PI)).round();
+        }
+        last = r;
+        pts.push((p.f, r, 1. / p.se_deg.to_radians().max(1e-6).powi(2)));
+    }
+    let times: Vec<f64> = band.iter().map(|p| p.t).collect();
+    let with_steps = |steps: &[(f64, f64)]| -> Vec<(f64, f64, f64)> {
+        pts.iter()
+            .zip(&times)
+            .map(|(&(f, r, w), &t)| {
+                let d: f64 = steps.iter().filter(|(at, _)| t >= *at).map(|(_, d)| d).sum();
+                (f, r + 2. * PI * f * d, w)
+            })
+            .collect()
+    };
+    let mut steps = timebase.map(timebase_steps).unwrap_or_default();
+    let (phi0, _, _, _) = fit_line(&with_steps(&steps), None);
+    let wrapped = phi0 - 2. * PI * ((phi0 + PI) / (2. * PI)).floor();
+    let flipped = wrapped.abs() > PI / 2.;
+    let snap = if flipped { PI } else { 0. };
+    let fixed = snap + 2. * PI * ((phi0 - snap) / (2. * PI)).round();
+    let mut warnings = vec![];
+    let off = (phi0 - fixed).to_degrees();
+    if off.abs() > 20. {
+        warnings.push(format!(
+            "The phase at 0 Hz is {off:.0} degrees from {:.0}.",
+            snap.to_degrees()
+        ));
+    }
+    if timebase.is_none() && pts.len() >= 2 * STEP_POINTS {
+        let best = (STEP_POINTS..=pts.len() - STEP_POINTS)
+            .map(|s| {
+                let left = fit_line(&pts[..s], Some(fixed));
+                let right = fit_line(&pts[s..], Some(fixed));
+                (left.3 + right.3, s, left, right)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, s, left, right)) = best {
+            let size = right.1 - left.1;
+            if size.abs() > STEP_SECONDS && size.abs() > 3. * left.2.hypot(right.2) {
+                steps.push(((times[s - 1] + times[s]) / 2., size));
+            }
+        }
+    }
+    let (_, tau, _, _) = fit_line(&with_steps(&steps), Some(fixed));
+    if !(-1e-3..=10e-3).contains(&tau) {
+        warnings.push(format!("The delay is {:.2} ms, outside -1 to 10 ms.", tau * 1e3));
+    }
+    Some(DelayFit {
+        tau,
+        phi0_deg: off + snap.to_degrees(),
+        flipped,
+        steps,
+        warnings,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,12 +574,6 @@ mod tests {
         let num = C::new(b[0], 0.) + z1.scale(b[1]) + z2.scale(b[2]);
         let den = C::new(a[0], 0.) + z1.scale(a[1]) + z2.scale(a[2]);
         num / den
-    }
-
-    /// The analog plant at f.
-    fn plant(fn_hz: f64, zeta: f64, f: f64) -> C {
-        let r = f / fn_hz;
-        C::new(1., 2. * zeta * r) / C::new(1. - r * r, 2. * zeta * r)
     }
 
     /// Gaussian noise (SplitMix64 and Box-Muller).
@@ -576,5 +732,62 @@ mod tests {
             .iter()
             .filter(|p| p.f * 3. > points.last().unwrap().f)
             .all(|p| p.distortion_db.is_none()));
+    }
+
+    /// The test from 10 to 60 Hz through the plant at 50 Hz, zeta 0.1, 2.5 ms late with noise at 30 dB, its sign
+    /// flipped when negate. From step's print time on, the accelerometer's clock translation moves by its second
+    /// value, so the samples' times do. Returns the points and the timebase records, one per 0.5 s.
+    fn delayed(negate: bool, step: Option<(f64, f64)>) -> (Vec<Point>, Vec<[f64; 3]>) {
+        let (moves, t, x) = chirp(10., 60.);
+        let mut y = vec![0.; 4];
+        y.extend_from_slice(&filter(plant_filter(50., 0.1), &x)[..x.len() - 4]);
+        let mut y = with_noise(&y, 30., 3);
+        if negate {
+            y.iter_mut().for_each(|v| *v = -*v);
+        }
+        let shift = |tn: f64| step.filter(|(at, _)| tn >= *at).map_or(0., |(_, d)| d);
+        let labels: Vec<f64> = t.iter().map(|&tn| tn + shift(tn)).collect();
+        let x = commanded_accel(&moves, [1., 0., 0.], &labels);
+        let timebase = (0..t.len())
+            .step_by(800)
+            .map(|n| [labels[n], n as f64, 1. / FS])
+            .collect();
+        (chirp_h1(&moves, [1., 0., 0.], &labels, &x, &y, 8), timebase)
+    }
+
+    #[test]
+    fn the_delay_and_the_axis_sign_are_found() {
+        for negate in [false, true] {
+            let (points, timebase) = delayed(negate, None);
+            let fit = fit_delay(&points, 50., 0.1, Some(&timebase)).unwrap();
+            assert!((fit.tau - 2.5e-3).abs() < 0.1e-3, "{fit:?}");
+            assert_eq!(fit.flipped, negate, "{fit:?}");
+            assert!(fit.steps.is_empty() && fit.warnings.is_empty(), "{fit:?}");
+            // Without the timebase records, the phase residual finds no step either.
+            assert!(fit_delay(&points, 50., 0.1, None).unwrap().steps.is_empty());
+            // Corrected, the response is the plant's.
+            for p in points.iter().filter(|p| p.f > 12. && p.f < 55.) {
+                let off = (fit.correct(p) / plant(50., 0.1, p.f)).arg().to_degrees();
+                assert!(off.abs() < 3., "{p:?} {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_time_base_step_is_found_and_both_sides_corrected() {
+        let step_at = 10. + 10.;
+        for with_timebase in [true, false] {
+            let (points, timebase) = delayed(false, Some((step_at, 0.5e-3)));
+            let fit = fit_delay(&points, 50., 0.1, with_timebase.then_some(&timebase[..])).unwrap();
+            assert!((fit.tau - 2.5e-3).abs() < 0.1e-3, "{with_timebase} {fit:?}");
+            assert_eq!(fit.steps.len(), 1, "{with_timebase} {fit:?}");
+            let (at, size) = fit.steps[0];
+            assert!((at - step_at).abs() < 1., "{with_timebase} {fit:?}");
+            assert!((size - 0.5e-3).abs() < 0.1e-3, "{with_timebase} {fit:?}");
+            for p in points.iter().filter(|p| p.f > 12. && p.f < 30.) {
+                let off = (fit.correct(p) / plant(50., 0.1, p.f)).arg().to_degrees();
+                assert!(off.abs() < 3., "{with_timebase} {p:?} {off}");
+            }
+        }
     }
 }
