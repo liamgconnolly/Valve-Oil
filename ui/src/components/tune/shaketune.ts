@@ -278,6 +278,49 @@ export type InputShaperData = {
   flat: boolean
   /** Klipper's choice is the highest frequency the search tried. */
   bestAtLimit: boolean
+  /** The toolhead's measured response to the commanded acceleration, when the test recorded its moves. */
+  frf: Frf | null
+}
+
+/** The measured response (vo-services `frf`): per point, with the delay and axis sign already taken out. */
+export type Frf = {
+  freqs: number[]
+  mag_db: number[]
+  phase_deg: number[]
+  se_db: number[]
+  se_deg: number[]
+  coherence: number[]
+  m: number[]
+  /** NaN where the test didn't reach 3f */
+  distortion_db: number[]
+  delay_s: number | null
+  /** [print time, change of the delay in s] */
+  delay_steps: [number, number][]
+  flipped: boolean
+  warnings: string[]
+}
+
+function frfData(v: Json): Frf | null {
+  if (!isObj(v)) return null
+  const freqs = nums(v.freqs)
+  if (!freqs.length) return null
+  return {
+    freqs,
+    mag_db: nums(v.mag_db),
+    phase_deg: nums(v.phase_deg),
+    se_db: nums(v.se_db),
+    se_deg: nums(v.se_deg),
+    coherence: nums(v.coherence),
+    m: nums(v.m),
+    distortion_db: nums(v.distortion_db),
+    delay_s: num(v.delay_s),
+    delay_steps: (Array.isArray(v.delay_steps) ? v.delay_steps : [])
+      .map(nums)
+      .filter((p) => p.length === 2 && p.every(Number.isFinite))
+      .map((p) => [p[0], p[1]] as [number, number]),
+    flipped: v.flipped === true,
+    warnings: strings(v.warnings),
+  }
 }
 
 export type BeltSignal = { belt: string; psd: number[]; peaks: (FreqPoint & { index: number })[] }
@@ -453,6 +496,7 @@ export function inputShaperData(d: Obj, params: Obj = {}, name = ''): InputShape
     spectrogram: spectrogram(d),
     flat: d.flat === true,
     bestAtLimit: d.best_at_search_limit === true,
+    frf: frfData(d.frf),
   }
 }
 
