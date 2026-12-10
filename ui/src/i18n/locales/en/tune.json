@@ -418,15 +418,18 @@
     "peak_power": "Highest",
     "seconds": "{{value}} s",
     "unit_db": "dB",
-    "scale_db": "dB, log",
-    "scale_linear": "Linear",
+    "scale_db": "dB / log scale",
     "unit_deg": "degrees",
     "chart_shaper_magnitude": "Shaper response, magnitude",
-    "chart_shaper_phase": "Shaper response, phase",
+    "chart_shaper_phase": "Shaper's own phase (not the printer's)",
     "chart_after_shaping": "Estimated spectrum after shaping",
     "after_shaping": "{{type}} after shaping",
-    "after_shaping_note": "An estimate of magnitude only: the measured spectrum times each shaper's |H|². The printer's own phase isn't known from this test; it needs a later measurement.",
-    "shaping_explainer": "Input shaping is a feed-forward filter applied offline to the commanded motion: each move is split into a few delayed, scaled copies (an FIR filter) that cancel energy at the resonance. It costs a little delay and corner smoothing, and there is no feedback: it relies on the resonance staying where it was measured."
+    "after_shaping_note": "An estimate of magnitude only: the measured spectrum times each shaper's |H|². It includes the smoother command itself, so part of the drop is less excitation, not less ringing; Klipper's vibrations % measures the ringing left after a move instead. The printer's own phase isn't known from this test; it needs a later measurement.",
+    "shaping_explainer": "Input shaping is a feed-forward filter that runs live in the motion planner: each move is split into a few delayed, scaled copies (an FIR filter) that cancel energy at the resonance. The filter is computed offline from a model of the printer (frequency and damping); there is no feedback, so it relies on the resonance staying where it was measured. It costs a little delay and corner smoothing. The |H| curve here is the filter's response to a steady sine, which differs from Klipper's residual-vibration estimate (vibrations % in the table): at the shaper's own frequency |H| may show only a modest dip while Klipper reports almost no vibration left.",
+    "unit_db_peak": "dB rel. peak",
+    "peak_threshold": "Peak threshold",
+    "effect_threshold": "Effect threshold",
+    "shaping_explainer_title": "What input shaping does"
   },
   "help": {
     "about": "About {{topic}}",

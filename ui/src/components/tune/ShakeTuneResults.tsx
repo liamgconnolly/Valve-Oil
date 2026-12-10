@@ -20,7 +20,7 @@ import {
   type VibrationsData,
 } from './shaketune'
 import { t } from '../../i18n'
-import { psdDb, shaperDefs, shaperResponse } from './shaper-math'
+import { DB_FLOOR, psdDb, shaperDefs, shaperResponse } from './shaper-math'
 
 const hz = (v: number) => `${Math.round(v)}`
 const mmps = (v: number) => `${Math.round(v)}`
@@ -73,8 +73,10 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
   const [allShapers, setAllShapers] = useState(false)
   // Power in dB over log frequency by default, as a Bode plot; linear shows Klipper's own scale.
   const [linear, setLinear] = useState(false)
-  const db = (y: number[]) => (linear ? y : psdDb(y))
-  const dbOf = (v: number) => (linear ? v : 10 * Math.log10(v))
+  // dB relative to the summed spectrum's peak, as the spec chooses.
+  const peak = Math.max(0, ...data.psd.sum.filter(Number.isFinite))
+  const db = (y: number[]) => (linear ? y : psdDb(y, peak))
+  const dbOf = (v: number) => (linear ? v : psdDb([v], peak)[0])
   const axis = data.axis
   const recommended = [data.performance, data.lowVibration].filter((s): s is FittedShaper => !!s)
   const highlighted = new Set(recommended.map((s) => s.name))
@@ -88,13 +90,14 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
   ].filter((s) => s.y.length)
   const shown = data.shapers.filter((s) => allShapers || highlighted.has(s.name))
   shown.forEach((s, i) => {
-    if (s.vals.length) series.push({ name: s.name.toUpperCase(), color: SERIES[(i + 1) % SERIES.length], y: s.vals, right: true, dash: true, width: highlighted.has(s.name) ? 1.8 : 1.1 })
+    // Klipper's vals scale the PSD (vals·psd), so in dB they share the left axis as a power ratio.
+    if (s.vals.length) series.push({ name: s.name.toUpperCase(), color: SERIES[(i + 1) % SERIES.length], y: linear ? s.vals : psdDb(s.vals, 1), right: linear, dash: true, width: highlighted.has(s.name) ? 1.8 : 1.1 })
   })
   const marks: ChartMark[] = data.peaks.map((p, i) => ({ x: p.freq, y: dbOf(p.psd), label: String(i + 1), color: 'var(--ink)' }))
   const thresholds = data.peaksThreshold
     ? [
-        { y: dbOf(data.peaksThreshold[0]), color: 'var(--ink-3)' },
-        { y: dbOf(data.peaksThreshold[1]), color: 'var(--series-8)' },
+        { y: dbOf(data.peaksThreshold[0]), color: 'var(--ink-3)', label: t('tune.shaketune.peak_threshold') },
+        { y: dbOf(data.peaksThreshold[1]), color: 'var(--series-8)', label: t('tune.shaketune.effect_threshold') },
       ]
     : []
 
@@ -132,11 +135,11 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
       <ChartFrame
         title={t('tune.shaketune.chart_spectrum', { axis: (axis ?? '').toUpperCase() })}
         legend={series.map((s) => ({ name: s.name, color: s.color, dash: s.dash }))}
-        unit={linear ? undefined : t('tune.shaketune.unit_db')}
+        unit={linear ? undefined : t('tune.shaketune.unit_db_peak')}
         aside={
           <>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLinear((l) => !l)}>
-              {linear ? t('tune.shaketune.scale_db') : t('tune.shaketune.scale_linear')}
+            <button type="button" className="btn btn-sm btn-ghost" aria-pressed={!linear} onClick={() => setLinear((l) => !l)}>
+              {t('tune.shaketune.scale_db')}
             </button>
             {data.shapers.length > recommended.length && (
               <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAllShapers((a) => !a)}>
@@ -196,28 +199,24 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
  */
 function ShaperBode({ data, shapers }: { data: InputShaperData; shapers: FittedShaper[] }) {
   const zeta = data.zeta ?? 0.1 // Klipper's DEFAULT_DAMPING_RATIO
-  const curves = useMemo(
-    () =>
-      shapers.map((s, i) => {
-        let r = null
-        try {
-          r = shaperResponse(shaperDefs(s.name, s.freq, zeta), data.freqs)
-        } catch {
-          // A shaper this view doesn't know is left out.
-        }
-        return { name: s.name.toUpperCase(), color: SERIES[(i + 1) % SERIES.length], r }
-      }),
-    [shapers, zeta, data.freqs],
-  )
-  const psd = useMemo(() => psdDb(data.psd.sum), [data.psd.sum])
+  const curves = shapers.map((s, i) => {
+    let r = null
+    try {
+      r = shaperResponse(shaperDefs(s.name, s.freq, zeta), data.freqs)
+    } catch {
+      // A shaper this view doesn't know is left out.
+    }
+    return { name: s.name.toUpperCase(), color: SERIES[(i + 1) % SERIES.length], r }
+  })
+  const psd = psdDb(data.psd.sum)
   const known = curves.flatMap((c) => (c.r ? [{ ...c, r: c.r }] : []))
   if (!known.length) return null
   const maxFreq = data.maxFreq ?? undefined
-  const mag: LineSeries[] = known.map((c) => ({ name: c.name, color: c.color, y: c.r.db }))
+  const mag: LineSeries[] = known.map((c) => ({ name: c.name, color: c.color, y: c.r.db.map((v) => Math.max(DB_FLOOR, v)) }))
   const phase: LineSeries[] = known.map((c) => ({ name: c.name, color: c.color, y: c.r.phase }))
   const after: LineSeries[] = [
     { name: t('tune.shaketune.psd_sum'), color: 'var(--series-7)', y: psd, width: 2 },
-    ...known.map((c) => ({ name: t('tune.shaketune.after_shaping', { type: c.name }), color: c.color, y: psd.map((v, i) => v + c.r.db[i]), dash: true })),
+    ...known.map((c) => ({ name: t('tune.shaketune.after_shaping', { type: c.name }), color: c.color, y: psd.map((v, i) => Math.max(DB_FLOOR, v + c.r.db[i])), dash: true })),
   ]
   const legend = (s: LineSeries[]) => s.map((l) => ({ name: l.name, color: l.color, dash: l.dash }))
   return (
@@ -228,11 +227,14 @@ function ShaperBode({ data, shapers }: { data: InputShaperData; shapers: FittedS
       <ChartFrame title={t('tune.shaketune.chart_shaper_phase')} legend={legend(phase)} unit={t('tune.shaketune.unit_deg')}>
         <LineChart x={data.freqs} series={phase} xLabel={hz} xMax={maxFreq} height={200} logX />
       </ChartFrame>
-      <ChartFrame title={t('tune.shaketune.chart_after_shaping')} legend={legend(after)} unit={t('tune.shaketune.unit_db')}>
+      <ChartFrame title={t('tune.shaketune.chart_after_shaping')} legend={legend(after)} unit={t('tune.shaketune.unit_db_peak')}>
         <LineChart x={data.freqs} series={after} xLabel={hz} xMax={maxFreq} height={220} logX />
       </ChartFrame>
       <p className="text-[12.5px] text-ink-2">{t('tune.shaketune.after_shaping_note')}</p>
-      <p className="text-[12.5px] text-ink-2">{t('tune.shaketune.shaping_explainer')}</p>
+      <details className="text-[12.5px] text-ink-2">
+        <summary className="cursor-pointer font-semibold">{t('tune.shaketune.shaping_explainer_title')}</summary>
+        <p className="mt-1">{t('tune.shaketune.shaping_explainer')}</p>
+      </details>
     </>
   )
 }

@@ -418,15 +418,18 @@
     "peak_power": "Máxima",
     "seconds": "{{value}} s",
     "unit_db": "dB",
-    "scale_db": "dB, log",
-    "scale_linear": "Lineal",
+    "scale_db": "Escala dB / log",
     "unit_deg": "grados",
     "chart_shaper_magnitude": "Respuesta del shaper, magnitud",
-    "chart_shaper_phase": "Respuesta del shaper, fase",
+    "chart_shaper_phase": "Fase propia del shaper (no de la impresora)",
     "chart_after_shaping": "Espectro estimado tras el shaping",
     "after_shaping": "{{type}} tras el shaping",
-    "after_shaping_note": "Una estimación solo de magnitud: el espectro medido por |H|² de cada shaper. La fase de la propia impresora no se conoce con esta prueba; requiere una medición posterior.",
-    "shaping_explainer": "El input shaping es un filtro anticipativo aplicado sin conexión al movimiento ordenado: cada movimiento se divide en unas pocas copias retrasadas y escaladas (un filtro FIR) que cancelan la energía en la resonancia. Cuesta algo de retardo y de suavizado en las esquinas, y no hay realimentación: depende de que la resonancia siga donde se midió."
+    "after_shaping_note": "Una estimación solo de magnitud: el espectro medido por |H|² de cada shaper. Incluye la propia orden más suave, así que parte de la bajada es menos excitación, no menos oscilación; el % de vibraciones de Klipper mide en cambio la oscilación que queda tras un movimiento. La fase de la propia impresora no se conoce con esta prueba; requiere una medición posterior.",
+    "shaping_explainer": "El input shaping es un filtro anticipativo que se ejecuta en vivo en el planificador de movimiento: cada movimiento se divide en unas pocas copias retrasadas y escaladas (un filtro FIR) que cancelan la energía en la resonancia. El filtro se calcula de antemano a partir de un modelo de la impresora (frecuencia y amortiguamiento); no hay realimentación, así que depende de que la resonancia siga donde se midió. Cuesta algo de retardo y de suavizado en las esquinas. La curva |H| es la respuesta del filtro a un seno estable, distinta de la estimación de vibración residual de Klipper (% de vibraciones en la tabla): en la frecuencia del shaper |H| puede bajar solo un poco mientras Klipper indica casi ninguna vibración restante.",
+    "unit_db_peak": "dB rel. al pico",
+    "peak_threshold": "Umbral de picos",
+    "effect_threshold": "Umbral de efecto",
+    "shaping_explainer_title": "Qué hace el input shaping"
   },
   "help": {
     "about": "Acerca de {{topic}}",

@@ -99,8 +99,9 @@ describe("Klipper's shaper estimates", () => {
 })
 
 describe('psdDb', () => {
-  it('is 10·log10 with a floor 80 dB under the peak', () => {
-    expect(psdDb([100, 1, 0])).toEqual([20, 0, -60])
+  it('is 10·log10 relative to the peak, floored 60 dB under it', () => {
+    expect(psdDb([100, 1, 0])).toEqual([0, -20, -60])
+    expect(psdDb([0.5], 1)[0]).toBeCloseTo(-3.0103, 4)
   })
 })
 

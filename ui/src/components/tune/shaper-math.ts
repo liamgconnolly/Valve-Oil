@@ -140,11 +140,12 @@ export function maxAccel(shaper: Shaper, scv = 5) {
   return left
 }
 
-/** A power spectrum in dB (10·log10), floored 80 dB under its peak so zeros stay drawable. */
-export function psdDb(psd: number[]) {
-  const max = Math.max(0, ...psd.filter(Number.isFinite))
-  const floor = max > 0 ? max * 1e-8 : 1e-12
-  return psd.map((v) => 10 * Math.log10(Math.max(v, floor)))
+/** dB floor for display: 60 dB under the peak keeps the useful range readable. */
+export const DB_FLOOR = -60
+
+/** Power ratios in dB (10·log10) relative to `ref` (default: the peak), floored at DB_FLOOR. */
+export function psdDb(psd: number[], ref = Math.max(0, ...psd.filter(Number.isFinite))) {
+  return psd.map((v) => Math.max(DB_FLOOR, 10 * Math.log10(v / ref)))
 }
 
 /** Ticks for a log axis: 1, 2 and 5 of each decade from lo to hi. */
