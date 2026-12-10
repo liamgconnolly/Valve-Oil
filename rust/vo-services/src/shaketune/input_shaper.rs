@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use super::capture::{Capture, Samples};
 use super::common::{detect_peaks, shaper_resonance};
 use super::dsp::{bit_length, calc_freq_response, max, psd, spectrogram, CalibrationData};
+use super::frf::{chirp_h1, commanded_accel, fit_delay, Move};
 use super::shaper::{find_best_shaper, max_damping, top_test_freq, AUTOTUNE_SHAPERS, MAX_SHAPER_FREQ};
 use super::{param_f64, param_opt_f64, Output};
 
@@ -132,6 +133,9 @@ pub fn analyze(capture: &mut Capture) -> Result<Output, String> {
     let top = top_test_freq(&choice.name, search_end);
     let at_search_limit = (choice.freq - top).abs() < 0.1;
 
+    let moves = capture.moves(first)?;
+    let timebase = capture.timebase(first);
+    let frf = frequency_response(&params, &moves, &timebase, &samples, fr, zeta, max_freq);
     let (pdata, bins, t) = spectrogram(&samples)?;
     drop(samples);
 
@@ -243,7 +247,86 @@ pub fn analyze(capture: &mut Capture) -> Result<Output, String> {
             .collect::<Vec<_>>(),
         "flat": false,
     });
+    if let Some(frf) = frf {
+        out.data["frf"] = frf;
+    }
     Ok(out)
+}
+
+/// Cycles per point of the response.
+const FRF_CYCLES: usize = 8;
+/// The response is reported from this frequency up to max_freq.
+const FRF_LOW: f64 = 10.;
+/// Harmonic distortion above this, dB, below the resonance is warned about.
+const DISTORTION_WARN_DB: f64 = 1.;
+
+/// The toolhead's response to the commanded acceleration along the test's axis, with the delay and the axis sign
+/// taken out (`frf.rs`). None without the capture's moves.
+fn frequency_response(
+    params: &Value,
+    moves: &[Move],
+    timebase: &[[f64; 3]],
+    samples: &Samples,
+    fr: Option<f64>,
+    zeta: f64,
+    max_freq: f64,
+) -> Option<Value> {
+    let (dir, measured) = match params.get("axis").and_then(Value::as_str) {
+        Some("x") => ([1., 0., 0.], &samples.x),
+        Some("y") => ([0., 1., 0.], &samples.y),
+        _ => return None,
+    };
+    if moves.is_empty() {
+        return None;
+    }
+    let x = commanded_accel(moves, dir, &samples.t);
+    let points: Vec<_> = chirp_h1(moves, dir, &samples.t, &x, measured, FRF_CYCLES)
+        .into_iter()
+        .filter(|p| p.f >= FRF_LOW && p.f <= max_freq)
+        .collect();
+    if points.is_empty() {
+        return None;
+    }
+    let fit = fr.and_then(|fr| fit_delay(&points, fr, zeta, (!timebase.is_empty()).then_some(timebase)));
+    let mut warnings = fit.as_ref().map(|f| f.warnings.clone()).unwrap_or_default();
+    if fit.is_none() {
+        warnings.push("No resonance, or too few coherent points below it, to fit the delay.".into());
+    }
+    let worst = points
+        .iter()
+        .filter(|p| p.f < fr.unwrap_or(f64::INFINITY))
+        .filter_map(|p| p.distortion_db)
+        .fold(0f64, |m, d| m.max(d.abs()));
+    if worst > DISTORTION_WARN_DB {
+        warnings.push(format!(
+            "Harmonic distortion of {worst:.1} dB below the resonance: the response isn't linear."
+        ));
+    }
+    let mut phase: Vec<f64> = Vec::with_capacity(points.len());
+    let mut mag = Vec::with_capacity(points.len());
+    for p in &points {
+        let h = fit.as_ref().map_or(p.h, |f| f.correct(p));
+        let mut deg = h.arg().to_degrees();
+        if let Some(last) = phase.last() {
+            deg -= 360. * ((deg - last) / 360.).round();
+        }
+        phase.push(deg);
+        mag.push(20. * h.abs().log10());
+    }
+    Some(json!({
+        "freqs": points.iter().map(|p| p.f).collect::<Vec<_>>(),
+        "mag_db": mag,
+        "phase_deg": phase,
+        "se_db": points.iter().map(|p| 20. * (1. + p.se_mag / p.h.abs()).log10()).collect::<Vec<_>>(),
+        "se_deg": points.iter().map(|p| p.se_deg).collect::<Vec<_>>(),
+        "coherence": points.iter().map(|p| p.coh).collect::<Vec<_>>(),
+        "m": points.iter().map(|p| p.m).collect::<Vec<_>>(),
+        "distortion_db": points.iter().map(|p| p.distortion_db).collect::<Vec<_>>(),
+        "delay_s": fit.as_ref().map(|f| f.tau),
+        "delay_steps": fit.as_ref().map_or(vec![], |f| f.steps.iter().map(|(t, d)| [*t, *d]).collect()),
+        "flipped": fit.as_ref().is_some_and(|f| f.flipped),
+        "warnings": warnings,
+    }))
 }
 
 /// The result of a recording with no signal: its spectra and spectrogram, and no shapers.
@@ -290,6 +373,7 @@ fn flat_result(
 
 #[cfg(test)]
 mod tests {
+    use super::super::capture;
     use super::super::reference::{measurement, synthetic};
     use super::*;
 
@@ -411,5 +495,57 @@ mod tests {
             .iter()
             .flat_map(|r| r.as_array().unwrap())
             .all(|v| v.as_f64() == Some(0.)));
+    }
+
+    /// The input shaper test from 10 to 60 Hz along X through a resonance at 50 Hz, zeta 0.1, with its moves when
+    /// with_moves.
+    fn chirp_capture(with_moves: bool) -> Capture {
+        let (moves, t, x) = super::super::frf::tests::chirp(10., 60.);
+        let y = super::super::frf::tests::filter(super::super::frf::tests::plant_filter(50., 0.1), &x);
+        let samples = Samples {
+            z: vec![9810.; t.len()],
+            y: vec![0.; t.len()],
+            x: y,
+            t,
+        };
+        let params = json!({"axis": "x", "scv": 5.0, "max_smoothing": null, "max_freq": 200.0,
+            "test_params": {"min_freq": 10.0, "max_freq": 60.0, "hz_per_sec": 1.0}});
+        let mut bytes = capture::write_with("input_shaper", &params, &[("X".into(), samples)], &[], false);
+        if with_moves {
+            capture::write_moves(&mut bytes, "X", &moves);
+        }
+        bytes.extend_from_slice(b"{\"end\": true}\n");
+        Capture::open(Box::new(std::io::Cursor::new(bytes))).unwrap()
+    }
+
+    #[test]
+    fn the_response_comes_with_the_moves() {
+        let out = analyze(&mut chirp_capture(true)).unwrap();
+        let frf = &out.data["frf"];
+        let freqs: Vec<f64> = serde_json::from_value(frf["freqs"].clone()).unwrap();
+        let mag: Vec<f64> = serde_json::from_value(frf["mag_db"].clone()).unwrap();
+        let phase: Vec<f64> = serde_json::from_value(frf["phase_deg"].clone()).unwrap();
+        assert!(freqs.len() > 100 && freqs[0] >= 10. && *freqs.last().unwrap() <= 200.);
+        for key in ["se_db", "se_deg", "coherence", "m", "distortion_db"] {
+            assert_eq!(frf[key].as_array().unwrap().len(), freqs.len(), "{key}");
+        }
+        // Below the resonance the response is the plant's, with no delay.
+        for f in [15., 25., 40.] {
+            let i = freqs.iter().position(|g| *g >= f).unwrap();
+            let want = super::super::frf::plant(50., 0.1, freqs[i]);
+            let (db, deg) = (20. * want.abs().log10(), want.arg().to_degrees());
+            assert!(
+                (mag[i] - db).abs() < 0.5 && (phase[i] - deg).abs() < 3.,
+                "{f}: {} {} {db} {deg}",
+                mag[i],
+                phase[i]
+            );
+        }
+        assert!(frf["delay_s"].as_f64().unwrap().abs() < 0.2e-3, "{}", frf["delay_s"]);
+        assert_eq!(frf["flipped"], false);
+        assert!(frf["delay_steps"].as_array().unwrap().is_empty());
+        // Without them, no response.
+        let out = analyze(&mut chirp_capture(false)).unwrap();
+        assert!(out.data.get("frf").is_none());
     }
 }

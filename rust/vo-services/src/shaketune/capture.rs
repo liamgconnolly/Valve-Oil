@@ -330,6 +330,20 @@ fn read_line(reader: &mut BufReader<Box<dyn Source>>, limit: usize) -> Result<Op
         .map_err(|_| "The capture holds a record that isn't JSON.".into())
 }
 
+/// A moves record of `moves`, appended to a capture's bytes for tests.
+#[cfg(test)]
+pub fn write_moves(out: &mut Vec<u8>, name: &str, moves: &[Move]) {
+    let header = serde_json::json!({"m": name, "moves": moves.len(), "fields": MOVE_FIELDS});
+    out.extend_from_slice(header.to_string().as_bytes());
+    out.push(b'\n');
+    for m in moves {
+        let [x, y, z] = m.axes_r;
+        for v in [m.print_time, m.move_t, m.start_v, m.accel, x, y, z] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
 /// A capture's bytes, for tests and the reference cases.
 #[cfg(test)]
 pub fn write(tool: &str, params: &Value, measurements: &[(String, Samples)], end: bool) -> Vec<u8> {
@@ -469,11 +483,7 @@ mod tests {
             [10.005, 0.005, 15., -3000., 1., 0., 0.],
         ];
         for row in &rows {
-            let header = serde_json::json!({"m": "X", "moves": 1, "fields": ["print_time", "move_t", "start_v", "accel",
-                "x_r", "y_r", "z_r"]});
-            bytes.extend_from_slice(header.to_string().as_bytes());
-            bytes.push(b'\n');
-            row.iter().for_each(|v| bytes.extend_from_slice(&v.to_le_bytes()));
+            write_moves(&mut bytes, "X", &[Move::from_row(row)]);
         }
         bytes.extend_from_slice(b"{\"end\": true}\n");
         let mut capture = Capture::open(Box::new(Cursor::new(bytes))).unwrap();

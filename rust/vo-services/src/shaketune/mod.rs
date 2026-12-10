@@ -12,9 +12,7 @@ mod belts;
 pub(crate) mod capture;
 mod common;
 pub(crate) mod dsp;
-// analyze doesn't read the capture's moves record yet.
-#[allow(dead_code)]
-mod frf;
+pub(crate) mod frf;
 mod input_shaper;
 mod result;
 mod shaper;

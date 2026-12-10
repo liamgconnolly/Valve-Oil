@@ -431,7 +431,7 @@ pub fn fit_delay(points: &[Point], fr: f64, zeta: f64, timebase: Option<&[[f64; 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn along_x(print_time: f64, move_t: f64, start_v: f64, accel: f64) -> Move {
@@ -536,7 +536,7 @@ mod tests {
 
     /// A recorded test from freq_start to freq_end at 150 mm/s^2 per Hz and 1 Hz/s with the sweep: the moves, the
     /// sample times and the commanded acceleration.
-    fn chirp(freq_start: f64, freq_end: f64) -> (Vec<Move>, Vec<f64>, Vec<f64>) {
+    pub(crate) fn chirp(freq_start: f64, freq_end: f64) -> (Vec<Move>, Vec<f64>, Vec<f64>) {
         let seq = sweeping_test(&pulse_test(freq_start, freq_end, 150., 1.), 400., 1.2);
         let moves = planned(&seq, 10.);
         let n = (seq.last().unwrap().0 * FS) as usize;
@@ -546,7 +546,7 @@ mod tests {
     }
 
     /// The base-excited second-order plant, bilinear with the resonance prewarped: (b, a).
-    fn plant_filter(fn_hz: f64, zeta: f64) -> ([f64; 3], [f64; 3]) {
+    pub(crate) fn plant_filter(fn_hz: f64, zeta: f64) -> ([f64; 3], [f64; 3]) {
         let wn = 2. * PI * fn_hz;
         let k = wn / (wn / FS / 2.).tan();
         let b = [2. * zeta * wn * k + wn * wn, 2. * wn * wn, wn * wn - 2. * zeta * wn * k];
@@ -558,7 +558,7 @@ mod tests {
         (b, a)
     }
 
-    fn filter((b, a): ([f64; 3], [f64; 3]), x: &[f64]) -> Vec<f64> {
+    pub(crate) fn filter((b, a): ([f64; 3], [f64; 3]), x: &[f64]) -> Vec<f64> {
         let mut y = vec![0.; x.len()];
         for n in 0..x.len() {
             let at = |v: &[f64], k: usize| if n >= k { v[n - k] } else { 0. };
@@ -788,6 +788,65 @@ mod tests {
                 let off = (fit.correct(p) / plant(50., 0.1, p.f)).arg().to_degrees();
                 assert!(off.abs() < 3., "{with_timebase} {p:?} {off}");
             }
+        }
+    }
+
+    /// Welch's H1 with a Hann window of nfft and half overlap, a stationary-data cross-check: (f, H, coherence,
+    /// n_eff), n_eff = (sum_k Sxx_k)^2 / sum_k Sxx_k^2, the segments that carried the bin.
+    fn welch_h1(x: &[f64], y: &[f64], fs: f64, nfft: usize) -> Vec<(f64, C, f64, f64)> {
+        use rustfft::num_complex::Complex;
+        let fft = rustfft::FftPlanner::new().plan_fft_forward(nfft);
+        let window: Vec<f64> = (0..nfft)
+            .map(|i| 0.5 - 0.5 * (2. * PI * i as f64 / nfft as f64).cos())
+            .collect();
+        let bins = nfft / 2 + 1;
+        let (mut sxy, mut sxx, mut syy, mut sxx2) =
+            (vec![C::ZERO; bins], vec![0.; bins], vec![0.; bins], vec![0.; bins]);
+        let spectrum = |v: &[f64]| {
+            let mut buf: Vec<Complex<f64>> = v.iter().zip(&window).map(|(a, w)| Complex::new(a * w, 0.)).collect();
+            fft.process(&mut buf);
+            buf.into_iter()
+                .take(bins)
+                .map(|c| C::new(c.re, c.im))
+                .collect::<Vec<C>>()
+        };
+        let mut start = 0;
+        while start + nfft <= x.len() {
+            let (xs, ys) = (spectrum(&x[start..start + nfft]), spectrum(&y[start..start + nfft]));
+            for b in 0..bins {
+                sxy[b] = sxy[b] + xs[b].conj() * ys[b];
+                sxx[b] += xs[b].norm();
+                syy[b] += ys[b].norm();
+                sxx2[b] += xs[b].norm().powi(2);
+            }
+            start += nfft / 2;
+        }
+        (0..bins)
+            .map(|b| {
+                let f = b as f64 * fs / nfft as f64;
+                (
+                    f,
+                    sxy[b].scale(1. / sxx[b]),
+                    sxy[b].norm() / (sxx[b] * syy[b]),
+                    sxx[b] * sxx[b] / sxx2[b],
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn welchs_estimate_agrees_but_rests_on_few_segments() {
+        let (moves, t, x) = chirp(10., 60.);
+        let y = filter(plant_filter(50., 0.1), &x);
+        let points = chirp_h1(&moves, [1., 0., 0.], &t, &x, &y, 8);
+        let welch = welch_h1(&x, &y, FS, 1024);
+        for f in [25., 40., 50.] {
+            let &(fw, hw, _, n_eff) = welch.iter().find(|w| w.0 >= f).unwrap();
+            let (h, _) = at(&points, fw);
+            assert!((db(hw) - db(h)).abs() < 1., "{f}: {} {}", db(hw), db(h));
+            // The sweep passes a 1.6 Hz bin in about 1.6 s, about 5 overlapping segments; the slow sweep and the
+            // harmonics of lower frequencies add some, but too few to make its coherence mean much.
+            assert!(n_eff < 15., "{f}: {n_eff}");
         }
     }
 }
