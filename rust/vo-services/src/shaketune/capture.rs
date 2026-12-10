@@ -18,9 +18,14 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 use serde_json::Value;
 
+use super::frf::Move;
+
 pub const FORMAT: &str = "vo-shaketune-capture";
 pub const VERSION: u64 = 1;
 const SAMPLE_BYTES: u64 = 32;
+const MOVE_BYTES: u64 = 56;
+/// A moves record's fields, in order.
+const MOVE_FIELDS: [&str; 7] = ["print_time", "move_t", "start_v", "accel", "x_r", "y_r", "z_r"];
 const MAX_HEADER: usize = 4 << 20;
 const MAX_RECORD: usize = 64 << 10;
 
@@ -51,6 +56,9 @@ struct Measurement {
     chunks: Vec<(u64, u64)>,
     cruise: Vec<Window>,
     rest: Vec<Window>,
+    /// (offset of the first move, move count) of each moves record
+    moves: Vec<(u64, u64)>,
+    timebase: Vec<[f64; 3]>,
 }
 
 impl Measurement {
@@ -60,6 +68,8 @@ impl Measurement {
             chunks: Vec::new(),
             cruise: Vec::new(),
             rest: Vec::new(),
+            moves: Vec::new(),
+            timebase: Vec::new(),
         }
     }
 }
@@ -141,19 +151,48 @@ impl Capture {
                 measurements[index].rest = rest;
                 continue;
             }
-            let count = record
-                .get("n")
-                .and_then(Value::as_u64)
-                .ok_or("A capture record has no sample count.")?;
+            if let Some(timebase) = record.get("timebase") {
+                let timebase = timebase
+                    .as_array()
+                    .and_then(|v| v.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>())
+                    .and_then(|v| <[f64; 3]>::try_from(v).ok())
+                    .ok_or("A capture's timebase record isn't three numbers.")?;
+                measurements[index].timebase.push(timebase);
+                continue;
+            }
+            let moves = record.get("moves").and_then(Value::as_u64);
+            if moves.is_some() {
+                let fields: Option<Vec<&str>> = record
+                    .get("fields")
+                    .and_then(Value::as_array)
+                    .map(|f| f.iter().filter_map(Value::as_str).collect());
+                if fields.as_deref() != Some(&MOVE_FIELDS[..]) {
+                    return Err("A capture's moves record has fields this analysis doesn't read.".into());
+                }
+            }
+            let (count, unit) = match moves {
+                Some(count) => (count, MOVE_BYTES),
+                None => (
+                    record
+                        .get("n")
+                        .and_then(Value::as_u64)
+                        .ok_or("A capture record has no sample count.")?,
+                    SAMPLE_BYTES,
+                ),
+            };
             let offset = reader.stream_position().map_err(|e| e.to_string())?;
-            let bytes = count.checked_mul(SAMPLE_BYTES).ok_or("A capture record is too long.")?;
+            let bytes = count.checked_mul(unit).ok_or("A capture record is too long.")?;
             let end = offset.checked_add(bytes).ok_or("A capture record is too long.")?;
             let size = reader.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
             if end > size {
                 return Err("The capture is incomplete: its recording stopped partway.".into());
             }
             reader.seek(SeekFrom::Start(end)).map_err(|e| e.to_string())?;
-            measurements[index].chunks.push((offset, count));
+            if moves.is_some() {
+                measurements[index].moves.push((offset, count));
+            } else {
+                measurements[index].chunks.push((offset, count));
+            }
         }
         if !ended {
             return Err("The capture is incomplete: its recording stopped partway.".into());
@@ -191,6 +230,36 @@ impl Capture {
             Some(&[before, after]) => Some([before, after]),
             _ => None,
         }
+    }
+
+    /// The accelerometer's clock translations (time base, chip clock, seconds per tick) recorded with a
+    /// measurement, in order. Empty when the capture has none.
+    pub fn timebase(&self, name: &str) -> Vec<[f64; 3]> {
+        self.measurement(name).map(|m| m.timebase.clone()).unwrap_or_default()
+    }
+
+    /// The moves Klipper planned during a measurement, oldest first. Empty when the capture has none.
+    pub fn moves(&mut self, name: &str) -> Result<Vec<Move>, String> {
+        let chunks = self.measurement(name).map(|m| m.moves.clone()).unwrap_or_default();
+        let mut moves = Vec::new();
+        let mut row = [0u8; MOVE_BYTES as usize];
+        for (offset, count) in chunks {
+            self.source.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+            for _ in 0..count {
+                self.source
+                    .read_exact(&mut row)
+                    .map_err(|_| "The capture is incomplete.".to_string())?;
+                let values: Vec<f64> = row
+                    .chunks_exact(8)
+                    .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+                    .collect();
+                if values.iter().any(|v| !v.is_finite()) {
+                    return Err(format!("Measurement {name}'s moves hold a value that isn't a number."));
+                }
+                moves.push(Move::from_row(&values));
+            }
+        }
+        Ok(moves)
     }
 
     pub fn load(&mut self, name: &str) -> Result<Samples, String> {
@@ -384,5 +453,43 @@ mod tests {
         cut.truncate(bytes.len() - 40);
         assert!(Capture::open(Box::new(Cursor::new(cut))).is_err());
         assert!(Capture::open(Box::new(Cursor::new(b"{\"format\": \"other\"}\n".to_vec()))).is_err());
+    }
+
+    #[test]
+    fn reads_moves_and_timebase_records() {
+        let mut bytes = write_with(
+            "input_shaper",
+            &serde_json::json!({}),
+            &[("X".into(), samples(4, 0.))],
+            &[serde_json::json!({"m": "X", "timebase": [10.5, 4000, 0.000625]})],
+            false,
+        );
+        let rows: [[f64; 7]; 2] = [
+            [10., 0.005, 0., 3000., 1., 0., 0.],
+            [10.005, 0.005, 15., -3000., 1., 0., 0.],
+        ];
+        for row in &rows {
+            let header = serde_json::json!({"m": "X", "moves": 1, "fields": ["print_time", "move_t", "start_v", "accel",
+                "x_r", "y_r", "z_r"]});
+            bytes.extend_from_slice(header.to_string().as_bytes());
+            bytes.push(b'\n');
+            row.iter().for_each(|v| bytes.extend_from_slice(&v.to_le_bytes()));
+        }
+        bytes.extend_from_slice(b"{\"end\": true}\n");
+        let mut capture = Capture::open(Box::new(Cursor::new(bytes))).unwrap();
+        assert_eq!(capture.names(), ["X"]);
+        let moves = capture.moves("X").unwrap();
+        assert_eq!(moves, rows.iter().map(|r| Move::from_row(r)).collect::<Vec<_>>());
+        assert_eq!(capture.timebase("X"), [[10.5, 4000., 0.000625]]);
+        assert_eq!(capture.load("X").unwrap().len(), 4);
+        // An older capture has neither.
+        let old = write(
+            "input_shaper",
+            &serde_json::json!({}),
+            &[("X".into(), samples(4, 0.))],
+            true,
+        );
+        let mut capture = Capture::open(Box::new(Cursor::new(old))).unwrap();
+        assert!(capture.moves("X").unwrap().is_empty() && capture.timebase("X").is_empty());
     }
 }
