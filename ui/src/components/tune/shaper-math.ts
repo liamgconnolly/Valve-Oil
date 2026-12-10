@@ -46,13 +46,14 @@ export function shaperDefs(name: string, f: number, zeta: number): Shaper {
   throw new Error(`Unknown shaper ${name}`) // i18n-ignore
 }
 
-/** H(f) = Σ A_i e^{-j2πf t_i} / Σ A_i: magnitude, magnitude in dB (floored at -120), and unwrapped phase in degrees. */
+/** H(f) = Σ A_i e^{-j2πf t_i} / Σ A_i: magnitude, magnitude in dB (floored at -120), and unwrapped phase in degrees
+ * (NaN where |H| < 1e-6). */
 export function shaperResponse({ A, T }: Shaper, freqs: number[]) {
   const sum = A.reduce((s, a) => s + a, 0)
   const mag: number[] = []
   const db: number[] = []
   const phase: number[] = []
-  let prev = 0
+  let prev = NaN
   for (const f of freqs) {
     let re = 0
     let im = 0
@@ -62,9 +63,12 @@ export function shaperResponse({ A, T }: Shaper, freqs: number[]) {
       im -= A[i] * Math.sin(w)
     }
     const m = Math.hypot(re, im) / sum
-    let p = (Math.atan2(im, re) * 180) / Math.PI
-    if (phase.length) p -= 360 * Math.round((p - prev) / 360)
-    prev = p
+    // At an exact zero the phase is undefined: NaN, not drawn, and the next one unwraps against the last defined.
+    let p = m < 1e-6 ? NaN : (Math.atan2(im, re) * 180) / Math.PI
+    if (Number.isFinite(p)) {
+      if (Number.isFinite(prev)) p -= 360 * Math.round((p - prev) / 360)
+      prev = p
+    }
     mag.push(m)
     db.push(20 * Math.log10(Math.max(m, 1e-6)))
     phase.push(p)

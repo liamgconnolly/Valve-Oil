@@ -75,6 +75,31 @@ describe('shaperResponse', () => {
     const p = shaperResponse(shaperDefs('zvd', 50, zeta), f).phase
     for (let i = 1; i < p.length; i++) expect(Math.abs(p[i] - p[i - 1])).toBeLessThan(180)
   })
+  // |H|, dB and phase (deg) at 25, 50 and 100 Hz for f0 = 50 Hz, zeta = 0.1, from the vendored shaper_defs.py.
+  const table: Record<string, [number, number, number][]> = {
+    zv: [[0.71302, -2.938, -36.258], [0.156767, -16.095, 2.44], [0.999878, -0.001, -0.765]],
+    mzv: [[0.643747, -3.826, -56.41], [0.097629, -20.208, -35.996], [0.443476, -7.063, 70.549]],
+    zvd: [[0.508398, -5.876, -72.517], [0.024576, -32.19, 4.88], [0.999756, -0.002, -1.53]],
+    ei: [[0.474981, -6.466, -71.275], [0.095487, -20.401, 8.747], [0.999165, -0.007, -3.059]],
+    '2hump_ei': [[0.246385, -12.168, -98.378], [0.065865, -23.627, 12.532], [0.993928, -0.053, -4.874]],
+    '3hump_ei': [[0.081221, -21.807, -86.363], [0.12227, -18.254, 18.349], [0.972189, -0.245, -13.146]],
+  }
+  it.each(Object.entries(table))('%s matches Klipper at 25, 50 and 100 Hz', (name, rows) => {
+    // Each frequency alone, so the phase is the principal value the table gives.
+    rows.forEach(([mag, db, deg], i) => {
+      const r = shaperResponse(shaperDefs(name, 50, zeta), [[25, 50, 100][i]])
+      expect(Math.abs(r.mag[0] - mag)).toBeLessThan(1e-5)
+      expect(Math.abs(r.db[0] - db)).toBeLessThan(1.001e-3)
+      expect(Math.abs(r.phase[0] - deg)).toBeLessThan(1.001e-3)
+    })
+  })
+  it('has no phase at an exact zero, and unwraps around it', () => {
+    const r = shaperResponse(shaperDefs('zvd', 50, 0), [40, 50, 60])
+    expect(r.mag[1]).toBeLessThan(1e-6)
+    expect(r.phase[1]).toBeNaN()
+    expect(Number.isFinite(r.phase[0]) && Number.isFinite(r.phase[2])).toBe(true)
+    expect(Math.abs(r.phase[2] - r.phase[0])).toBeLessThan(360)
+  })
 })
 
 // Expected values from the vendored klipper/klippy/extras/shaper_calibrate.py.
