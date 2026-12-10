@@ -762,6 +762,18 @@ class ShakeTuneToolsTest(unittest.TestCase):
         with self.assertRaisesRegex(CommandError, "SHAPER must be one of"):
             printer.run("VO_SHAKETUNE_APPLY", AXIS="x", SHAPER="bogus", FREQ=40)
 
+    def test_apply_refuses_while_printing_and_outside_each_shapers_range(self) -> None:
+        printer = Printer()
+        for params, message in (({"SHAPER": "ei", "FREQ": 28}, "FREQ"), ({"SHAPER": "zv", "FREQ": 201}, "FREQ"),
+                                ({"SHAPER": "ei", "FREQ": 40, "DAMPING": .5}, "DAMPING"),
+                                ({"SHAPER": "zv", "FREQ": 40, "DAMPING": 0}, "DAMPING")):
+            with self.subTest(params=params), self.assertRaisesRegex(CommandError, message):
+                printer.run("VO_SHAKETUNE_APPLY", AXIS="x", **params)
+        printer.print_stats.state = "printing"
+        with self.assertRaisesRegex(CommandError, "print"):
+            printer.run("VO_SHAKETUNE_APPLY", AXIS="x", SHAPER="zv", FREQ=40)
+        self.assertEqual(printer.scripts, [])
+
 
 NAN = float("nan")
 
@@ -1281,7 +1293,8 @@ class MovesRecordTest(unittest.TestCase):
         rows = [(10., .005, 0., 3000., 1., 0., 0.), (10.005, .005, 15., -3000., 1., 0., 0.)]
         raw = self.capture(lambda c: c.moves("X", [v for row in rows for v in row]))
         self.assertEqual(move_records(raw), [("X", rows)])
-        line = b'{"m":"X","moves":2,"fields":["print_time","move_t","start_v","accel","x_r","y_r","z_r"]}\n'
+        line = (b'{"m":"X","moves":2,"bytes":112,'
+                b'"fields":["print_time","move_t","start_v","accel","x_r","y_r","z_r"]}\n')
         self.assertIn(line + struct.pack("<14d", *rows[0], *rows[1]), raw)
 
     def test_a_capture_without_moves_is_unchanged(self) -> None:
@@ -1344,7 +1357,7 @@ class MoveReadTest(unittest.TestCase):
         for bulk in (True, False):
             with self.subTest(bulk=bulk):
                 self.use_chelper(fake_chelper())
-                printer = Printer(bulk=bulk)
+                printer = Printer(bulk=bulk, options={"record_moves": True})
                 printer.run("AXES_SHAPER_CALIBRATION", AXIS="X", FREQ_START=5, FREQ_END=12)
                 names, rows = self.recorded(printer)
                 self.assertEqual(names, {"X"})
@@ -1381,7 +1394,7 @@ class MoveReadTest(unittest.TestCase):
 
     def test_moves_finalized_after_the_last_sample_are_recorded(self) -> None:
         self.use_chelper(fake_chelper())
-        printer = Printer()
+        printer = Printer(options={"record_moves": True})
         head = printer.toolhead
         head.finalize_late = True
         wait_moves = head.wait_moves
@@ -1429,14 +1442,16 @@ class MoveReadTest(unittest.TestCase):
 
     def test_no_moves_record_without_the_switch_or_the_symbol(self) -> None:
         captures = []
-        for chelper, options in ((None, {"record_moves": False}), (fake_chelper(), {"record_moves": False}),
-                                 (fake_chelper(missing=True), {})):
+        # Off by default, and off without the symbol.
+        for chelper, options in ((None, {"record_moves": False}), (fake_chelper(), {}),
+                                 (fake_chelper(missing=True), {"record_moves": True})):
             if chelper is not None:
                 self.use_chelper(chelper)
             printer = Printer(options=options)
-            with self.assertLogs(level="INFO") if options == {} else contextlib.nullcontext() as logs:
+            missing = options == {"record_moves": True}
+            with self.assertLogs(level="INFO") if missing else contextlib.nullcontext() as logs:
                 printer.run("AXES_SHAPER_CALIBRATION", AXIS="X", FREQ_START=5, FREQ_END=12)
-            if options == {}:
+            if missing:
                 self.assertTrue(any("trapq_extract_old" in line for line in logs.output))
             captures.append(printer.captures[0].split(b"\n", 1)[1])
             sys.modules.pop("chelper", None)
@@ -1456,12 +1471,30 @@ class MoveReadTest(unittest.TestCase):
             raise TypeError("initializer for ctype 'struct trapq *' must be a cdata pointer")
 
         self.use_chelper(types.SimpleNamespace(get_ffi=lambda: (ffi, types.SimpleNamespace(trapq_extract_old=refuse))))
-        printer = Printer()
+        printer = Printer(options={"record_moves": True})
         with self.assertLogs(level="ERROR"):
             printer.run("AXES_SHAPER_CALIBRATION", AXIS="X", FREQ_START=5, FREQ_END=12)
         header, measurements, ended = parse_capture(printer.captures[0])
         self.assertTrue(ended and measurements["X"])
         self.assertEqual(move_records(printer.captures[0]), [])
+
+    def test_a_failed_clock_translation_leaves_the_measurement_without_moves(self) -> None:
+        self.use_chelper(fake_chelper())
+        printer = Printer()
+        stream, capture, path = self.stream(printer)
+
+        def unprimed():
+            raise ZeroDivisionError("float division by zero")
+
+        stream.translation = unprimed
+        printer.toolhead.trapq.rows.append((10., .1, 0., 1000., 0., 0., 0., 1., 0., 0.))
+        printer.toolhead.print_time = 10.5
+        with self.assertLogs(level="ERROR"):
+            printer.chip.deliver(10.5)
+        self.assertIsNone(stream.moves)
+        stream.finish(GCmd())
+        capture.finish()
+        self.assertTrue(parse_capture(path.read_bytes())[2])
 
     def test_no_timebase_record_without_the_chips_clock_translation(self) -> None:
         self.use_chelper(fake_chelper())

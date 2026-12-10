@@ -112,6 +112,11 @@ TRINAMIC_DRIVERS = ("tmc2130", "tmc2208", "tmc2209", "tmc2240", "tmc2660",
 RELEVANT_TMC_REGISTERS = ("CHOPCONF", "PWMCONF", "COOLCONF", "TPWMTHRS",
                           "TCOOLTHRS")
 SHAPERS = ("zv", "mzv", "zvd", "ei", "2hump_ei", "3hump_ei")
+# Each shaper's lowest frequency and highest damping ratio VO_SHAKETUNE_APPLY
+# takes, as the UI's tuner limits them.
+SHAPER_LIMITS = {"zv": (21., .99), "mzv": (23., .99), "zvd": (29., .99),
+                 "ei": (29., .4), "2hump_ei": (39., .3),
+                 "3hump_ei": (48., .2)}
 PRINTING_STATES = ("printing", "paused")
 # The live view: vo-status's datagram socket in Klipper's comms folder, the
 # longest lease it may take, and how often a chip without the bulk helper is
@@ -521,8 +526,9 @@ class ShakeTune:
             'max_freq': config.getfloat('max_freq', 200., minval=100.),
             'timeout': config.getfloat('timeout', 600., above=0.),
             # The input shaper test records the moves Klipper planned, for
-            # the response's phase.
-            'record_moves': config.getboolean('record_moves', True),
+            # the response's phase. Off until the installed vo-services
+            # reads moves records.
+            'record_moves': config.getboolean('record_moves', False),
         }
         # Upstream's; samples are never held, so it means nothing here.
         config.getint('measurements_chunk_size', 2, minval=2)
@@ -618,8 +624,13 @@ class ShakeTune:
         shaper = gcmd.get('SHAPER').lower()
         if shaper not in SHAPERS:
             raise gcmd.error("SHAPER must be one of %s." % ", ".join(SHAPERS))
-        freq = gcmd.get_float('FREQ', above=0.)
-        damping = gcmd.get_float('DAMPING', None, minval=0., maxval=1.)
+        min_freq, max_damping = SHAPER_LIMITS[shaper]
+        freq = gcmd.get_float('FREQ', minval=min_freq,
+                              maxval=self.settings['max_freq'])
+        damping = gcmd.get_float('DAMPING', None, minval=.01,
+                                 maxval=max_damping)
+        if self._printing(self.reactor.monotonic()):
+            raise gcmd.error("The input shaper can't be set during a print.")
         if self.printer.lookup_object('input_shaper', None) is None:
             raise gcmd.error("There's no [input_shaper] section to set.")
         up = axis.upper()

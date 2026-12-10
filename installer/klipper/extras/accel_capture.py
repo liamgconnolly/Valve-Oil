@@ -88,7 +88,9 @@ class Capture:
         count = len(values) // len(MOVE_FIELDS)
         if not count:
             return
+        # bytes lets a reader that doesn't know the record skip it.
         self.file.write(_encode({"m": name, "moves": count,
+                                 "bytes": count * 8 * len(MOVE_FIELDS),
                                  "fields": list(MOVE_FIELDS)},
                                 _sample_bytes(array.array("d", values))))
     def timebase(self, name, translation):
@@ -170,7 +172,9 @@ class MoveReader:
         blocks = []
         end = float("inf")
         while True:
-            # Newest first; a full buffer is read on from its oldest move.
+            # Newest first; a full buffer is read on from its oldest move,
+            # which trapq_extract_old skips as print_time >= end_time
+            # (trapq.c), so no move is read twice.
             count = self.extract(self.trapq, self.buf, PULL_ROWS, start, end)
             if count <= 0:
                 break
@@ -279,20 +283,21 @@ class Stream:
     def _record_moves(self):
         if self.moves is None or not self.windows:
             return
-        began = time.perf_counter()
-        name = self.windows[min(self.index, len(self.windows) - 1)][0]
+        moves = self.moves
         try:
-            rows = self.moves.read()
+            began = time.perf_counter()
+            name = self.windows[min(self.index, len(self.windows) - 1)][0]
+            rows = moves.read()
+            self.capture.moves(name, rows)
+            if self.translation is not None:
+                self.capture.timebase(name, [float(v) for v in
+                                             self.translation()][:3])
         except Exception:
             # The measurement goes on without its moves.
-            logging.exception("vo_accel_capture: reading the moves failed")
+            logging.exception("vo_accel_capture: recording the moves failed")
             self.moves = None
             return
-        self.capture.moves(name, rows)
-        if self.translation is not None:
-            self.capture.timebase(name, self.translation())
         spent = time.perf_counter() - began
-        moves = self.moves
         moves.reads += 1
         moves.rows += len(rows) // len(MOVE_FIELDS)
         moves.seconds_total += spent
