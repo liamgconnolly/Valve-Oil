@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { psdDb, shaperDefs, shaperResponse } from './shaper-math'
+import { logTicks, psdDb, shaperDefs, shaperResponse } from './shaper-math'
 
 const zeta = 0.1
 const df = Math.sqrt(1 - zeta ** 2)
@@ -61,5 +61,11 @@ describe('shaperResponse', () => {
 describe('psdDb', () => {
   it('is 10·log10 with a floor 80 dB under the peak', () => {
     expect(psdDb([100, 1, 0])).toEqual([20, 0, -60])
+  })
+})
+
+describe('logTicks', () => {
+  it('puts 1, 2, 5 of each decade between the ends', () => {
+    expect(logTicks(3, 120)).toEqual([5, 10, 20, 50, 100])
   })
 })

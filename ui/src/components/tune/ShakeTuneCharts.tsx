@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTheme } from '../../lib/theme'
 import { useWidth } from './common'
 import { t } from '../../i18n'
+import { logTicks } from './shaper-math'
+import { xScale, yRange } from './chart-scales'
 
 export const SERIES = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)', 'var(--series-7)', 'var(--series-8)', 'var(--series-9)']
 
@@ -74,7 +76,8 @@ export function ChartFrame({ title, legend, unit, children, aside }: { title: st
 
 /**
  * Lines over a shared x axis (frequency or speed): one value axis on the left, an optional 0–1 axis on the right,
- * labelled marks, shaded x ranges, and a readout of every line under the pointer.
+ * labelled marks, shaded x ranges, and a readout of every line under the pointer. The left axis goes below 0 when a
+ * line does (dB); `logX` draws x on a log scale from 5 Hz or its first positive value.
  */
 export function LineChart({
   x,
@@ -86,6 +89,8 @@ export function LineChart({
   xLabel,
   xMax,
   height = 220,
+  logX = false,
+  yMin,
 }: {
   x: number[]
   series: LineSeries[]
@@ -96,6 +101,9 @@ export function LineChart({
   xLabel: (v: number) => string
   xMax?: number
   height?: number
+  logX?: boolean
+  /** The lowest y drawn, such as a dB floor; lower values sit on it. */
+  yMin?: number
 }) {
   const [wrap, width] = useWidth<HTMLDivElement>()
   const [hover, setHover] = useState<number | null>(null)
@@ -104,31 +112,34 @@ export function LineChart({
   const plotH = height - TOP - BOTTOM
   const n = x.length
   const xHi = xMax ?? (n ? x[n - 1] : 1)
-  const xLo = n ? Math.min(x[0], 0) : 0
-  const sx = (v: number) => LEFT + ((v - xLo) / (xHi - xLo || 1)) * plotW
+  // A log axis starts at 5 Hz at least: below that is DC leakage (Klipper's MIN_FREQ).
+  const xLo = logX ? Math.max(5, x.find((v) => v > 0) ?? 1) : n ? Math.min(x[0], 0) : 0
+  const toX = xScale(xLo, xHi, plotW, logX)
+  const sx = (v: number) => LEFT + toX(v)
 
   // Everything but the crosshair and its readout, built again only when the data or size change, so moving the
   // pointer over the chart redraws only those.
   const body = useMemo(() => {
-    const inRange = (i: number) => x[i] <= xHi
+    const inRange = (i: number) => x[i] <= xHi && x[i] >= xLo
     const left = series.filter((s) => !s.right)
-    let hi = 0
-    for (const s of left) for (let i = 0; i < s.y.length; i++) if (inRange(i) && Number.isFinite(s.y[i]) && s.y[i] > hi) hi = s.y[i]
-    for (const m of marks) if (!m.right && Number.isFinite(m.y) && m.y > hi) hi = m.y
-    for (const h of hlines) if (h.y > hi) hi = h.y
-    if (!(hi > 0)) hi = 1
-    const yStep = niceStep(hi / 4)
-    hi = Math.ceil((hi * 1.05) / yStep) * yStep
-    const sy = (v: number) => TOP + plotH - (Math.max(0, v) / hi) * plotH
+    let [lo, hi] = yRange(
+      [...left.flatMap((s) => s.y.filter((_, i) => inRange(i))), ...marks.filter((m) => !m.right).map((m) => m.y), ...hlines.map((h) => h.y)],
+      yMin,
+    )
+    if (!(hi > lo)) hi = lo + 1
+    const yStep = niceStep((hi - lo) / 4)
+    hi = Math.ceil((hi + (hi - lo) * 0.05) / yStep) * yStep
+    lo = Math.floor(lo / yStep) * yStep
+    const sy = (v: number) => TOP + plotH - ((Math.max(lo, v) - lo) / (hi - lo)) * plotH
     let rhi = 0
     for (const s of series) if (s.right) for (let i = 0; i < s.y.length; i++) if (inRange(i) && Number.isFinite(s.y[i]) && s.y[i] > rhi) rhi = s.y[i]
     rhi = rhi <= 1.0001 ? 1 : rhi * 1.07
     const sr = (v: number) => TOP + plotH - Math.min(1, Math.max(0, v / rhi)) * plotH
     const xStep = niceStep((xHi - xLo) / Math.max(2, Math.floor(plotW / 60)))
-    const xTicks: number[] = []
-    for (let v = Math.ceil(xLo / xStep) * xStep; v <= xHi + 1e-9; v += xStep) xTicks.push(Math.round(v * 1000) / 1000)
+    const xTicks: number[] = logX ? logTicks(xLo, xHi) : []
+    if (!logX) for (let v = Math.ceil(xLo / xStep) * xStep; v <= xHi + 1e-9; v += xStep) xTicks.push(Math.round(v * 1000) / 1000)
     const yTicks: number[] = []
-    for (let v = 0; v <= hi + 1e-9; v += yStep) yTicks.push(v)
+    for (let v = lo; v <= hi + 1e-9; v += yStep) yTicks.push(Math.round(v * 1e6) / 1e6)
 
     const path = (s: LineSeries) => {
       const scale = s.right ? sr : sy
@@ -196,13 +207,13 @@ export function LineChart({
           if (!d) return null
           return (
             <g key={s.name}>
-              {s.fill && <path d={`${d}L${sx(Math.min(xHi, x[Math.min(n, s.y.length) - 1])).toFixed(1)},${TOP + plotH}L${sx(x[0]).toFixed(1)},${TOP + plotH}Z`} fill={s.color} fillOpacity={0.12} stroke="none" />}
+              {s.fill && <path d={`${d}L${sx(Math.min(xHi, x[Math.min(n, s.y.length) - 1])).toFixed(1)},${TOP + plotH}L${sx(Math.max(xLo, x[0])).toFixed(1)},${TOP + plotH}Z`} fill={s.color} fillOpacity={0.12} stroke="none" />}
               <path d={d} fill="none" stroke={s.color} strokeWidth={s.width ?? 1.6} strokeDasharray={s.dash ? '5 3' : undefined} strokeLinejoin="round" />
             </g>
           )
         })}
         {marks.map((m, i) =>
-          m.x <= xHi && Number.isFinite(m.y) ? (
+          m.x <= xHi && m.x >= xLo && Number.isFinite(m.y) ? (
             <g key={`m${i}`}>
               <circle cx={sx(m.x)} cy={(m.right ? sr : sy)(m.y)} r={3.5} fill={m.color ?? 'var(--ink)'} stroke="var(--surface)" strokeWidth={1.5} />
               <text x={sx(m.x)} y={(m.right ? sr : sy)(m.y) - 7} textAnchor="middle" fontSize={11} fontWeight={600} fill={m.color ?? 'var(--ink)'}>
@@ -213,9 +224,9 @@ export function LineChart({
         )}
       </>
     )
-    // sx follows xLo, xHi and plotW, which are listed.
+    // sx follows xLo, xHi, plotW and logX, which are listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [x, series, marks, bands, vlines, hlines, xLabel, xHi, xLo, plotW, plotH, hasRight, n])
+  }, [x, series, marks, bands, vlines, hlines, xLabel, xHi, xLo, plotW, plotH, hasRight, n, logX, yMin])
 
   const nearestIndex = (v: number) => {
     let lo = 0
@@ -238,7 +249,8 @@ export function LineChart({
         onPointerMove={(e) => {
           const r = (e.currentTarget as SVGElement).getBoundingClientRect()
           const px = e.clientX - r.left
-          setHover(px >= LEFT && px <= LEFT + plotW ? xLo + ((px - LEFT) / plotW) * (xHi - xLo) : null)
+          const k = (px - LEFT) / plotW
+          setHover(px >= LEFT && px <= LEFT + plotW ? (logX ? xLo * (xHi / xLo) ** k : xLo + k * (xHi - xLo)) : null)
         }}
         onPointerLeave={() => setHover(null)}
       >

@@ -20,6 +20,7 @@ import {
   type VibrationsData,
 } from './shaketune'
 import { t } from '../../i18n'
+import { psdDb } from './shaper-math'
 
 const hz = (v: number) => `${Math.round(v)}`
 const mmps = (v: number) => `${Math.round(v)}`
@@ -70,26 +71,30 @@ function ConsoleSummary({ lines }: { lines: string[] }) {
 
 function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean }) {
   const [allShapers, setAllShapers] = useState(false)
+  // Power in dB over log frequency by default, as a Bode plot; linear shows Klipper's own scale.
+  const [linear, setLinear] = useState(false)
+  const db = (y: number[]) => (linear ? y : psdDb(y))
+  const dbOf = (v: number) => (linear ? v : 10 * Math.log10(v))
   const axis = data.axis
   const recommended = [data.performance, data.lowVibration].filter((s): s is FittedShaper => !!s)
   const highlighted = new Set(recommended.map((s) => s.name))
   const maxFreq = data.maxFreq ?? undefined
 
   const series: LineSeries[] = [
-    { name: t('tune.shaketune.psd_sum'), color: 'var(--series-7)', y: data.psd.sum, fill: true, width: 2 },
-    { name: 'X', color: 'var(--series-1)', y: data.psd.x, width: 1 }, // i18n-ignore
-    { name: 'Y', color: 'var(--series-3)', y: data.psd.y, width: 1 }, // i18n-ignore
-    { name: 'Z', color: 'var(--series-4)', y: data.psd.z, width: 1 }, // i18n-ignore
+    { name: t('tune.shaketune.psd_sum'), color: 'var(--series-7)', y: db(data.psd.sum), fill: !linear, width: 2 },
+    { name: 'X', color: 'var(--series-1)', y: db(data.psd.x), width: 1 }, // i18n-ignore
+    { name: 'Y', color: 'var(--series-3)', y: db(data.psd.y), width: 1 }, // i18n-ignore
+    { name: 'Z', color: 'var(--series-4)', y: db(data.psd.z), width: 1 }, // i18n-ignore
   ].filter((s) => s.y.length)
   const shown = data.shapers.filter((s) => allShapers || highlighted.has(s.name))
   shown.forEach((s, i) => {
     if (s.vals.length) series.push({ name: s.name.toUpperCase(), color: SERIES[(i + 1) % SERIES.length], y: s.vals, right: true, dash: true, width: highlighted.has(s.name) ? 1.8 : 1.1 })
   })
-  const marks: ChartMark[] = data.peaks.map((p, i) => ({ x: p.freq, y: p.psd, label: String(i + 1), color: 'var(--ink)' }))
+  const marks: ChartMark[] = data.peaks.map((p, i) => ({ x: p.freq, y: dbOf(p.psd), label: String(i + 1), color: 'var(--ink)' }))
   const thresholds = data.peaksThreshold
     ? [
-        { y: data.peaksThreshold[0], color: 'var(--ink-3)' },
-        { y: data.peaksThreshold[1], color: 'var(--series-8)' },
+        { y: dbOf(data.peaksThreshold[0]), color: 'var(--ink-3)' },
+        { y: dbOf(data.peaksThreshold[1]), color: 'var(--series-8)' },
       ]
     : []
 
@@ -127,15 +132,21 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
       <ChartFrame
         title={t('tune.shaketune.chart_spectrum', { axis: (axis ?? '').toUpperCase() })}
         legend={series.map((s) => ({ name: s.name, color: s.color, dash: s.dash }))}
+        unit={linear ? undefined : t('tune.shaketune.unit_db')}
         aside={
-          data.shapers.length > recommended.length ? (
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAllShapers((a) => !a)}>
-              {allShapers ? t('tune.shaketune.recommended_only') : t('tune.shaketune.all_shapers')}
+          <>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLinear((l) => !l)}>
+              {linear ? t('tune.shaketune.scale_db') : t('tune.shaketune.scale_linear')}
             </button>
-          ) : null
+            {data.shapers.length > recommended.length && (
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAllShapers((a) => !a)}>
+                {allShapers ? t('tune.shaketune.recommended_only') : t('tune.shaketune.all_shapers')}
+              </button>
+            )}
+          </>
         }
       >
-        <LineChart x={data.freqs} series={series} marks={marks} hlines={thresholds} xLabel={hz} xMax={maxFreq} height={260} />
+        <LineChart x={data.freqs} series={series} marks={marks} hlines={thresholds} xLabel={hz} xMax={maxFreq} height={260} logX={!linear} />
       </ChartFrame>
       {data.shapers.length > 0 && (
         <div className="-mx-2 overflow-x-auto">

@@ -454,7 +454,10 @@
     "chart_move": "Движение по {{axis}}",
     "chart_peak_power": "Наибольшая мощность по частоте",
     "peak_power": "Наибольшая",
-    "seconds": "{{value}} с"
+    "seconds": "{{value}} с",
+    "unit_db": "дБ",
+    "scale_db": "дБ, лог.",
+    "scale_linear": "Линейно"
   },
   "help": {
     "about": "О разделе «{{topic}}»",

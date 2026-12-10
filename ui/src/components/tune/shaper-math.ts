@@ -78,3 +78,14 @@ export function psdDb(psd: number[]) {
   const floor = max > 0 ? max * 1e-8 : 1e-12
   return psd.map((v) => 10 * Math.log10(Math.max(v, floor)))
 }
+
+/** Ticks for a log axis: 1, 2 and 5 of each decade from lo to hi. */
+export function logTicks(lo: number, hi: number) {
+  const out: number[] = []
+  for (let d = Math.floor(Math.log10(lo)); 10 ** d <= hi; d++)
+    for (const m of [1, 2, 5]) {
+      const v = Number((m * 10 ** d).toPrecision(6))
+      if (v >= lo && v <= hi) out.push(v)
+    }
+  return out
+}

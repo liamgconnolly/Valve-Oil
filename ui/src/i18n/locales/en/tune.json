@@ -416,7 +416,10 @@
     "chart_move": "Move along {{axis}}",
     "chart_peak_power": "Highest power by frequency",
     "peak_power": "Highest",
-    "seconds": "{{value}} s"
+    "seconds": "{{value}} s",
+    "unit_db": "dB",
+    "scale_db": "dB, log",
+    "scale_linear": "Linear"
   },
   "help": {
     "about": "About {{topic}}",

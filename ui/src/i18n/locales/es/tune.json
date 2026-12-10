@@ -416,7 +416,10 @@
     "chart_move": "Movimiento en {{axis}}",
     "chart_peak_power": "Potencia máxima por frecuencia",
     "peak_power": "Máxima",
-    "seconds": "{{value}} s"
+    "seconds": "{{value}} s",
+    "unit_db": "dB",
+    "scale_db": "dB, log",
+    "scale_linear": "Lineal"
   },
   "help": {
     "about": "Acerca de {{topic}}",
