@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::capture::{Capture, Samples};
 use super::common::{detect_peaks, shaper_resonance};
 use super::dsp::{bit_length, calc_freq_response, max, psd, spectrogram, CalibrationData};
-use super::frf::{chirp_h1, commanded_accel, fit_delay, Move};
+use super::frf::{chirp_h1, commanded_accel, fit_delay, Move, Warning, DELAY_LOW, DELAY_TOP};
 use super::shaper::{find_best_shaper, max_damping, top_test_freq, AUTOTUNE_SHAPERS, MAX_SHAPER_FREQ};
 use super::{param_f64, param_opt_f64, Output};
 
@@ -133,7 +133,8 @@ pub fn analyze(capture: &mut Capture) -> Result<Output, String> {
     let top = top_test_freq(&choice.name, search_end);
     let at_search_limit = (choice.freq - top).abs() < 0.1;
 
-    let moves = capture.moves(first)?;
+    // A moves record that can't be read loses only the response.
+    let moves = capture.moves(first).unwrap_or_default();
     let timebase = capture.timebase(first);
     let frf = frequency_response(&params, &moves, &timebase, &samples, fr, zeta, max_freq);
     let (pdata, bins, t) = spectrogram(&samples)?;
@@ -288,9 +289,20 @@ fn frequency_response(
         return None;
     }
     let fit = fr.and_then(|fr| fit_delay(&points, fr, zeta, (!timebase.is_empty()).then_some(timebase)));
-    let mut warnings = fit.as_ref().map(|f| f.warnings.clone()).unwrap_or_default();
+    // Each warning a code and its numbers, worded by the UI.
+    let mut warnings: Vec<Value> = fit
+        .iter()
+        .flat_map(|f| &f.warnings)
+        .map(|w| match w {
+            Warning::PhaseOffset(deg) => json!({"code": "phase_offset", "deg": deg}),
+            Warning::DelayOutOfRange(ms) => json!({"code": "delay_out_of_range", "ms": ms}),
+        })
+        .collect();
     if fit.is_none() {
-        warnings.push("No resonance, or too few coherent points below it, to fit the delay.".into());
+        warnings.push(match fr {
+            Some(fr) if DELAY_TOP * fr < DELAY_LOW + 3. => json!({"code": "delay_band_narrow", "fr": fr}),
+            _ => json!({"code": "no_delay_fit"}),
+        });
     }
     let worst = points
         .iter()
@@ -298,9 +310,14 @@ fn frequency_response(
         .filter_map(|p| p.distortion_db)
         .fold(0f64, |m, d| m.max(d.abs()));
     if worst > DISTORTION_WARN_DB {
-        warnings.push(format!(
-            "Harmonic distortion of {worst:.1} dB below the resonance: the response isn't linear."
-        ));
+        warnings.push(json!({"code": "distortion", "db": worst}));
+    }
+    // The response assumes evenly spaced samples; a gap in them shifts the phase near it.
+    let n = samples.t.len();
+    let mean = (samples.t[n - 1] - samples.t[0]) / (n - 1) as f64;
+    let widest = samples.t.windows(2).map(|w| w[1] - w[0]).fold(0f64, f64::max);
+    if widest > 1.5 * mean {
+        warnings.push(json!({"code": "sample_gap", "ms": widest * 1e3}));
     }
     let mut phase: Vec<f64> = Vec::with_capacity(points.len());
     let mut mag = Vec::with_capacity(points.len());
@@ -317,7 +334,11 @@ fn frequency_response(
         "freqs": points.iter().map(|p| p.f).collect::<Vec<_>>(),
         "mag_db": mag,
         "phase_deg": phase,
-        "se_db": points.iter().map(|p| 20. * (1. + p.se_mag / p.h.abs()).log10()).collect::<Vec<_>>(),
+        // The upper side of the magnitude's standard error.
+        "se_db": points
+            .iter()
+            .map(|p| (p.h.abs() > 0.).then(|| 20. * (1. + p.se_mag / p.h.abs()).log10()))
+            .collect::<Vec<_>>(),
         "se_deg": points.iter().map(|p| p.se_deg).collect::<Vec<_>>(),
         "coherence": points.iter().map(|p| p.coh).collect::<Vec<_>>(),
         "m": points.iter().map(|p| p.m).collect::<Vec<_>>(),
@@ -547,5 +568,18 @@ mod tests {
         // Without them, no response.
         let out = analyze(&mut chirp_capture(false)).unwrap();
         assert!(out.data.get("frf").is_none());
+    }
+
+    #[test]
+    fn a_low_resonance_is_warned_about_by_code() {
+        let mut capture = chirp_capture(true);
+        let samples = capture.load("X").unwrap();
+        let moves = capture.moves("X").unwrap();
+        let params = json!({"axis": "x"});
+        let frf = frequency_response(&params, &moves, &[], &samples, Some(18.), 0.1, 200.).unwrap();
+        assert_eq!(frf["delay_s"], Value::Null);
+        assert_eq!(frf["warnings"], json!([{"code": "delay_band_narrow", "fr": 18.0}]));
+        let frf = frequency_response(&params, &moves, &[], &samples, Some(50.), 0.1, 200.).unwrap();
+        assert_eq!(frf["warnings"], json!([]));
     }
 }

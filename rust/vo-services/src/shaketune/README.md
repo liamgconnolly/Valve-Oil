@@ -17,7 +17,8 @@ under "Where it differs from upstream".
 
 | Module | Ports |
 |---|---|
-| `capture.rs` | the capture file (`.vost`, version 1), with its cruise and rest windows |
+| `capture.rs` | the capture file (`.vost`, version 1), with its cruise and rest windows, moves and clock translations |
+| `frf.rs` | the toolhead's response to the commanded acceleration, from the input shaper test's moves |
 | `dsp.rs` | numpy's helpers, Klipper's `_psd` / `calc_freq_response` / `normalize_to_frequencies`, Shake&Tune's `compute_spectrogram` |
 | `shaper.rs` | `shaper_defs.py` (with `mathutil.pseudo_inverse` for MZV), `fit_shaper`, `find_best_shaper` |
 | `common.rs` | `common_func.py`: `compute_mechanical_parameters`, `detect_peaks`, and WobbleScope's peak and resonance helpers |
@@ -118,6 +119,7 @@ Floats have 5 significant digits. Non-numbers are null. Indices are integers int
 | `max_smoothing_computed` | the largest smoothing among `shapers` |
 | `shaper_search_max_freq` | the frequency the shaper search tried below (Hz), or null for a flat recording |
 | `best_at_search_limit` | whether Klipper's choice is the highest frequency the search tried |
+| `frf` | with the capture's moves only: per point `freqs`, `mag_db`, `phase_deg` (delay and axis sign taken out), `se_db`, `se_deg`, `coherence`, `m`, `distortion_db`; `delay_s`, `delay_steps` ([print time, change in s]), `flipped`, and `warnings` as `{code, …numbers}` (`phase_offset`, `delay_out_of_range`, `delay_band_narrow`, `no_delay_fit`, `distortion`, `sample_gap`) |
 | `unfitted_shapers` | `[{"name": "3hump_ei", "max_damping": 0.2}]`: shapers left out because the damping ratio is too high for them |
 | `flat` | true for a recording with no signal, whose `shapers`, `recommended` and `peaks` are empty and `fr` and `zeta` null |
 

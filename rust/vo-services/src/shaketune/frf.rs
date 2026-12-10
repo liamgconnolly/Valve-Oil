@@ -286,7 +286,16 @@ pub struct DelayFit {
     pub flipped: bool,
     /// (print time, change of the delay in s) of each step.
     pub steps: Vec<(f64, f64)>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
+}
+
+/// A warning about the response, for the UI to word: its code and its number.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Warning {
+    /// The fitted phase at 0 Hz is this many degrees from the 0 or 180 it was snapped to.
+    PhaseOffset(f64),
+    /// The delay, ms, is outside -1 to 10 ms.
+    DelayOutOfRange(f64),
 }
 
 impl DelayFit {
@@ -314,8 +323,8 @@ impl DelayFit {
 
 /// The delay is fitted from this frequency up to DELAY_TOP times the resonance, where the plant's phase is small
 /// and known, on points of at least MIN_CYCLES cycles and MIN_COHERENCE.
-const DELAY_LOW: f64 = 12.;
-const DELAY_TOP: f64 = 0.6;
+pub const DELAY_LOW: f64 = 12.;
+pub const DELAY_TOP: f64 = 0.6;
 const MIN_CYCLES: usize = 8;
 const MIN_COHERENCE: f64 = 0.9;
 /// A jump in the clock translation larger than this, s, is a step in the delay.
@@ -362,6 +371,7 @@ pub fn fit_delay(points: &[Point], fr: f64, zeta: f64, timebase: Option<&[[f64; 
     let mut band: Vec<&Point> = points
         .iter()
         .filter(|p| p.f >= DELAY_LOW && p.f <= DELAY_TOP * fr && p.m >= MIN_CYCLES && p.coh >= MIN_COHERENCE)
+        .filter(|p| p.se_deg.is_finite() && p.h.abs().is_finite())
         .collect();
     if band.len() < 3 {
         return None;
@@ -397,10 +407,7 @@ pub fn fit_delay(points: &[Point], fr: f64, zeta: f64, timebase: Option<&[[f64; 
     let mut warnings = vec![];
     let off = (phi0 - fixed).to_degrees();
     if off.abs() > 20. {
-        warnings.push(format!(
-            "The phase at 0 Hz is {off:.0} degrees from {:.0}.",
-            snap.to_degrees()
-        ));
+        warnings.push(Warning::PhaseOffset(off));
     }
     if timebase.is_none() && pts.len() >= 2 * STEP_POINTS {
         let best = (STEP_POINTS..=pts.len() - STEP_POINTS)
@@ -419,7 +426,7 @@ pub fn fit_delay(points: &[Point], fr: f64, zeta: f64, timebase: Option<&[[f64; 
     }
     let (_, tau, _, _) = fit_line(&with_steps(&steps), Some(fixed));
     if !(-1e-3..=10e-3).contains(&tau) {
-        warnings.push(format!("The delay is {:.2} ms, outside -1 to 10 ms.", tau * 1e3));
+        warnings.push(Warning::DelayOutOfRange(tau * 1e3));
     }
     Some(DelayFit {
         tau,
@@ -848,5 +855,42 @@ pub(crate) mod tests {
             // harmonics of lower frequencies add some, but too few to make its coherence mean much.
             assert!(n_eff < 15., "{f}: {n_eff}");
         }
+    }
+
+    #[test]
+    fn rows_split_as_the_trapq_splits_them_read_the_same() {
+        // Each segment in two rows of its acceleration with a short cruise row between them.
+        let (moves, t, x) = chirp(10., 60.);
+        let mut split = vec![];
+        for m in &moves {
+            let half = m.move_t / 2.;
+            let v_mid = m.start_v + m.accel * half;
+            split.push(Move { move_t: half, ..*m });
+            split.push(Move {
+                print_time: m.print_time + half,
+                move_t: 1e-7,
+                start_v: v_mid,
+                accel: 0.,
+                ..*m
+            });
+            split.push(Move {
+                print_time: m.print_time + half + 1e-7,
+                move_t: half - 1e-7,
+                start_v: v_mid,
+                ..*m
+            });
+        }
+        let xs = commanded_accel(&split, [1., 0., 0.], &t);
+        let points = chirp_h1(&split, [1., 0., 0.], &t, &xs, &x, 8);
+        assert_eq!(points.len(), chirp_h1(&moves, [1., 0., 0.], &t, &x, &x, 8).len());
+        for p in &points {
+            assert!(db(p.h).abs() < 0.05 && p.h.arg().abs() < 0.01, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_low_resonance_leaves_no_band_for_the_delay() {
+        let (points, _) = delayed(false, None);
+        assert!(fit_delay(&points, 18., 0.1, None).is_none());
     }
 }

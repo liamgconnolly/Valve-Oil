@@ -7,9 +7,13 @@
 //!   record per pass
 //! - an axes map move's rest windows before and after it, in print time:
 //!   `{"m": "<measurement>", "rest": [[t0, t1], [t2, t3]]}`
+//! - the moves Klipper planned during an input shaper test: `{"m": "<measurement>", "moves": <count>, "bytes": <count
+//!   × 56>, "fields": [...]}` and `count` × (print_time, move_t, start_v, accel, x_r, y_r, z_r) as little-endian f64
+//! - the accelerometer's clock translation at a batch: `{"m": "<measurement>", "timebase": [time, chip clock, s/tick]}`
 //! - last: `{"end": true}`
 //!
-//! A capture without cruise or rest records analyzes as captures did before they existed.
+//! A capture without cruise, rest, moves or timebase records analyzes as captures did before they existed. A record
+//! of another kind is skipped, with the payload its `bytes` gives.
 //!
 //! Reading indexes the records first and loads one measurement's samples when asked, so an analysis holds only the
 //! measurements it is working on.
@@ -160,24 +164,26 @@ impl Capture {
                 measurements[index].timebase.push(timebase);
                 continue;
             }
-            let moves = record.get("moves").and_then(Value::as_u64);
+            let declared = record.get("bytes").and_then(Value::as_u64);
+            let mut moves = record.get("moves").and_then(Value::as_u64);
             if moves.is_some() {
                 let fields: Option<Vec<&str>> = record
                     .get("fields")
                     .and_then(Value::as_array)
                     .map(|f| f.iter().filter_map(Value::as_str).collect());
                 if fields.as_deref() != Some(&MOVE_FIELDS[..]) {
-                    return Err("A capture's moves record has fields this analysis doesn't read.".into());
+                    // Moves with other fields: skipped, so only the response is lost.
+                    moves = None;
                 }
             }
-            let (count, unit) = match moves {
-                Some(count) => (count, MOVE_BYTES),
-                None => (
-                    record
-                        .get("n")
-                        .and_then(Value::as_u64)
-                        .ok_or("A capture record has no sample count.")?,
-                    SAMPLE_BYTES,
+            let (count, unit, keep) = match (moves, record.get("n").and_then(Value::as_u64)) {
+                (Some(count), _) => (count, MOVE_BYTES, true),
+                (None, Some(count)) if record.get("moves").is_none() => (count, SAMPLE_BYTES, true),
+                // A record this analysis doesn't read: its payload, if any, skipped by its byte length.
+                _ => (
+                    declared.unwrap_or_else(|| record.get("moves").and_then(Value::as_u64).unwrap_or(0) * MOVE_BYTES),
+                    1,
+                    false,
                 ),
             };
             let offset = reader.stream_position().map_err(|e| e.to_string())?;
@@ -188,6 +194,9 @@ impl Capture {
                 return Err("The capture is incomplete: its recording stopped partway.".into());
             }
             reader.seek(SeekFrom::Start(end)).map_err(|e| e.to_string())?;
+            if !keep {
+                continue;
+            }
             if moves.is_some() {
                 measurements[index].moves.push((offset, count));
             } else {
@@ -501,5 +510,27 @@ mod tests {
         );
         let mut capture = Capture::open(Box::new(Cursor::new(old))).unwrap();
         assert!(capture.moves("X").unwrap().is_empty() && capture.timebase("X").is_empty());
+    }
+
+    #[test]
+    fn skips_records_it_doesnt_know() {
+        let mut bytes = write_with(
+            "input_shaper",
+            &serde_json::json!({}),
+            &[("X".into(), samples(4, 0.))],
+            &[],
+            false,
+        );
+        // A later record with a payload, and a moves record with other fields: skipped by their byte length.
+        bytes.extend_from_slice(b"{\"m\": \"X\", \"later\": 2, \"bytes\": 16}\n");
+        bytes.extend_from_slice(&[0xffu8; 16]);
+        bytes.extend_from_slice(b"{\"m\": \"X\", \"moves\": 1, \"bytes\": 64, \"fields\": [\"a\"]}\n");
+        bytes.extend_from_slice(&[0xffu8; 64]);
+        bytes.extend_from_slice(b"{\"m\": \"X\", \"note\": \"json only\"}\n");
+        write_moves(&mut bytes, "X", &[Move::from_row(&[10., 0.005, 0., 3000., 1., 0., 0.])]);
+        bytes.extend_from_slice(b"{\"end\": true}\n");
+        let mut capture = Capture::open(Box::new(Cursor::new(bytes))).unwrap();
+        assert_eq!(capture.load("X").unwrap().len(), 4);
+        assert_eq!(capture.moves("X").unwrap().len(), 1);
     }
 }
