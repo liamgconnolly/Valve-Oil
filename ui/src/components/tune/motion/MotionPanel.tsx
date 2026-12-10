@@ -227,7 +227,7 @@ export function MotionPanel() {
           )}
         </div>
       </div>
-      {opened && <OpenedResult path={opened} busy={flags.busy || status.active} onClose={closeResult} />}
+      {opened && <OpenedResult path={opened} busy={flags.busy || flags.printing || status.active} onClose={closeResult} />}
     </div>
   )
 }

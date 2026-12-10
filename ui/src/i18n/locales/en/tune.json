@@ -429,7 +429,22 @@
     "unit_db_peak": "dB rel. peak",
     "peak_threshold": "Peak threshold",
     "effect_threshold": "Effect threshold",
-    "shaping_explainer_title": "What input shaping does"
+    "shaping_explainer_title": "What input shaping does",
+    "tuner_title": "Tune the shaper on {{axis}}",
+    "tuner_type": "Shaper",
+    "tuner_freq": "Frequency: {{freq}} Hz",
+    "tuner_damping": "Damping ratio",
+    "tuner_vibrations": "Predicted vibrations",
+    "tuner_plant_model": "Printer (model)",
+    "tuner_plant_measured": "Printer (measured)",
+    "tuner_combined": "Printer × {{type}}",
+    "tuner_plant_model_note": "The printer curve is a model, from fr {{fr}} Hz and ζ {{zeta}}, not a measurement.",
+    "tuner_plant_measured_note": "The printer curve is measured. A constant delay of {{ms}} ms (sensor filter and clock offset) was removed from its phase.",
+    "tuner_chart_magnitude": "Printer × shaper: magnitude",
+    "tuner_chart_phase": "Printer × shaper: phase",
+    "tuner_coherence_note": "Grey bands: coherence under 0.8, where the measurement is unreliable.",
+    "tuner_apply_body": "Klipper uses {{type}} at {{freq}} Hz, damping {{damping}}, on {{axis}} at once. It lasts until Klipper restarts unless you save config.",
+    "tuner_temporary": "Apply is temporary: it lasts until Klipper restarts. Save config to keep it."
   },
   "help": {
     "about": "About {{topic}}",

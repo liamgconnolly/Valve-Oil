@@ -429,7 +429,22 @@
     "unit_db_peak": "dB rel. al pico",
     "peak_threshold": "Umbral de picos",
     "effect_threshold": "Umbral de efecto",
-    "shaping_explainer_title": "Qué hace el input shaping"
+    "shaping_explainer_title": "Qué hace el input shaping",
+    "tuner_title": "Ajustar el shaper en {{axis}}",
+    "tuner_type": "Shaper",
+    "tuner_freq": "Frecuencia: {{freq}} Hz",
+    "tuner_damping": "Coeficiente de amortiguamiento",
+    "tuner_vibrations": "Vibraciones previstas",
+    "tuner_plant_model": "Impresora (modelo)",
+    "tuner_plant_measured": "Impresora (medida)",
+    "tuner_combined": "Impresora × {{type}}",
+    "tuner_plant_model_note": "La curva de la impresora es un modelo, a partir de fr {{fr}} Hz y ζ {{zeta}}, no una medición.",
+    "tuner_plant_measured_note": "La curva de la impresora está medida. Se quitó de su fase un retardo constante de {{ms}} ms (filtro del sensor y desfase de reloj).",
+    "tuner_chart_magnitude": "Impresora × shaper: magnitud",
+    "tuner_chart_phase": "Impresora × shaper: fase",
+    "tuner_coherence_note": "Bandas grises: coherencia menor que 0,8, donde la medición no es fiable.",
+    "tuner_apply_body": "Klipper usa {{type}} a {{freq}} Hz, amortiguamiento {{damping}}, en {{axis}} al instante. Dura hasta que Klipper se reinicie, salvo que guardes la configuración.",
+    "tuner_temporary": "Aplicar es temporal: dura hasta que Klipper se reinicie. Guarda la configuración para conservarlo."
   },
   "help": {
     "about": "Acerca de {{topic}}",

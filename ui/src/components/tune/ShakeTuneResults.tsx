@@ -21,6 +21,7 @@ import {
 } from './shaketune'
 import { t } from '../../i18n'
 import { DB_FLOOR, psdDb, shaperDefs, shaperResponse } from './shaper-math'
+import { MEASURED_PLANT_GATE_PASSED, SHAPER_LIMITS, TUNER_MAX_FREQ, combined, lowCoherenceBands, plantOn, shaperBode, tunerState, type Frf } from './bode'
 
 const hz = (v: number) => `${Math.round(v)}`
 const mmps = (v: number) => `${Math.round(v)}`
@@ -152,6 +153,17 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
         <LineChart x={data.freqs} series={series} marks={marks} hlines={thresholds} xLabel={hz} xMax={maxFreq} height={260} logX={!linear} />
       </ChartFrame>
       {shown.length > 0 && <ShaperBode data={data} shapers={shown} />}
+      {axis && data.fr != null && data.freqs.length > 0 && (
+        <ShaperTuner
+          data={data}
+          axis={axis}
+          fr={data.fr}
+          busy={busy}
+          // Stage B adds `frf`; it is used only once the printer check passes (spec gate before C4).
+          frf={MEASURED_PLANT_GATE_PASSED ? ((data as InputShaperData & { frf?: Frf | null }).frf ?? null) : null}
+          initial={data.lowVibration ?? data.performance}
+        />
+      )}
       {data.shapers.length > 0 && (
         <div className="-mx-2 overflow-x-auto">
           <table className="table text-[12.5px]">
@@ -236,6 +248,95 @@ function ShaperBode({ data, shapers }: { data: InputShaperData; shapers: FittedS
         <p className="mt-1">{t('tune.shaketune.shaping_explainer')}</p>
       </details>
     </>
+  )
+}
+
+/**
+ * Pick a shaper type, frequency and damping and see the plant times the shaper as a Bode plot, with Klipper's predicted
+ * vibrations, smoothing and max_accel. Apply sets it for the session only; Save config stays with the existing flow.
+ */
+export function ShaperTuner({ data, axis, fr, busy, frf, initial }: { data: InputShaperData; axis: string; fr: number; busy: boolean; frf: Frf | null; initial: FittedShaper | null }) {
+  const zeta0 = data.zeta ?? 0.1
+  const [type, setType] = useState(initial?.name.toLowerCase() ?? 'mzv')
+  const [freq, setFreq] = useState(initial?.freq ?? fr)
+  const [damping, setDamping] = useState(zeta0)
+  const st = useMemo(() => tunerState({ axis, type, freq, zeta: damping, freqs: data.freqs, psd: data.psd.sum, scv: data.scv }), [axis, type, freq, damping, data])
+  const lim = SHAPER_LIMITS[type]
+  const plant = useMemo(() => plantOn(data.freqs, fr, zeta0, frf), [data.freqs, fr, zeta0, frf])
+  const shaper = shaperBode(type, st.freq, st.zeta, data.freqs)
+  const both = combined(plant, shaper)
+  const bands = plant.coherence ? lowCoherenceBands(data.freqs, plant.coherence).map((b) => ({ ...b, color: 'rgb(128 128 128 / 0.18)' })) : []
+  const plantName = plant.measured ? t('tune.shaketune.tuner_plant_measured') : t('tune.shaketune.tuner_plant_model')
+  const T = type.toUpperCase()
+  const mag: LineSeries[] = [
+    { name: plantName, color: 'var(--series-7)', y: plant.db, dash: !plant.measured },
+    { name: T, color: 'var(--series-2)', y: shaper.db.map((v) => Math.max(DB_FLOOR, v)), width: 1 },
+    { name: t('tune.shaketune.tuner_combined', { type: T }), color: 'var(--series-1)', y: both.db.map((v) => Math.max(DB_FLOOR, v)), width: 2 },
+  ]
+  const phase: LineSeries[] = [
+    { name: plantName, color: 'var(--series-7)', y: plant.phase, dash: !plant.measured },
+    { name: T, color: 'var(--series-2)', y: shaper.phase, width: 1 },
+    { name: t('tune.shaketune.tuner_combined', { type: T }), color: 'var(--series-1)', y: both.phase, width: 2 },
+  ]
+  const legend = (s: LineSeries[]) => s.map((l) => ({ name: l.name, color: l.color, dash: l.dash }))
+  const vlines = [{ x: st.freq, color: 'var(--series-2)' }]
+  const apply = async () => {
+    if (
+      await confirm({
+        title: t('tune.shaketune.apply_title', { axis: axis.toUpperCase() }),
+        body: t('tune.shaketune.tuner_apply_body', { type: T, freq: st.freq.toFixed(1), damping: st.zeta.toFixed(3), axis: axis.toUpperCase() }),
+        confirm: t('tune.shaketune.apply'),
+      })
+    )
+      send(st.command)
+  }
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border border-line p-3">
+      <span className="text-[13px] font-semibold">{t('tune.shaketune.tuner_title', { axis: axis.toUpperCase() })}</span>
+      <div className="flex flex-wrap items-end gap-3 text-[12.5px]">
+        <label className="flex flex-col gap-1">
+          {t('tune.shaketune.tuner_type')}
+          <select className="select select-sm" value={type} onChange={(e) => setType(e.target.value)}>
+            {Object.keys(SHAPER_LIMITS).map((k) => (
+              <option key={k} value={k}>
+                {k.toUpperCase()}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex min-w-[220px] flex-1 flex-col gap-1">
+          {t('tune.shaketune.tuner_freq', { freq: st.freq.toFixed(1) })}
+          <input type="range" min={lim.minFreq} max={TUNER_MAX_FREQ} step={0.2} value={st.freq} className="accent-[var(--accent)]" onChange={(e) => setFreq(Number(e.target.value))} />
+        </label>
+        <label className="flex flex-col gap-1">
+          {t('tune.shaketune.tuner_damping')}
+          <input type="number" className="input input-sm w-24" min={0.01} max={lim.maxDamping} step={0.001} value={damping} onChange={(e) => Number.isFinite(e.target.valueAsNumber) && setDamping(e.target.valueAsNumber)} />
+        </label>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        <Stat label={t('tune.shaketune.tuner_vibrations')} value={(st.vibrations * 100).toFixed(1)} unit="%" hot />
+        <Stat label={t('tune.shaper.col_smoothing')} value={st.smoothing.toFixed(3)} unit="mm" />
+        <Stat label={t('tune.shaper.col_max_accel')} value={String(Math.round(st.maxAccel))} unit="mm/s²" />
+      </div>
+      <p className="text-[12.5px] text-ink-2">
+        {plant.measured
+          ? t('tune.shaketune.tuner_plant_measured_note', { ms: ((frf?.delay_s ?? 0) * 1000).toFixed(2) })
+          : t('tune.shaketune.tuner_plant_model_note', { fr: fr.toFixed(1), zeta: zeta0.toFixed(3) })}
+      </p>
+      <ChartFrame title={t('tune.shaketune.tuner_chart_magnitude')} legend={legend(mag)} unit={t('tune.shaketune.unit_db')}>
+        <LineChart x={data.freqs} series={mag} bands={bands} vlines={vlines} xLabel={hz} xMax={data.maxFreq ?? undefined} height={220} logX />
+      </ChartFrame>
+      <ChartFrame title={t('tune.shaketune.tuner_chart_phase')} legend={legend(phase)} unit={t('tune.shaketune.unit_deg')}>
+        <LineChart x={data.freqs} series={phase} bands={bands} vlines={vlines} xLabel={hz} xMax={data.maxFreq ?? undefined} height={200} logX />
+      </ChartFrame>
+      {bands.length > 0 && <p className="text-[12.5px] text-ink-2">{t('tune.shaketune.tuner_coherence_note')}</p>}
+      <div className="flex flex-wrap items-center gap-3">
+        <button className="btn btn-sm" disabled={busy} onClick={apply}>
+          <Check size={14} /> {t('tune.shaketune.apply_shaper', { type: T, freq: st.freq.toFixed(1), axis: axis.toUpperCase() })}
+        </button>
+        <span className="text-[12.5px] text-ink-2">{t('tune.shaketune.tuner_temporary')}</span>
+      </div>
+    </section>
   )
 }
 

@@ -467,7 +467,22 @@
     "unit_db_peak": "дБ отн. пика",
     "peak_threshold": "Порог пиков",
     "effect_threshold": "Порог влияния",
-    "shaping_explainer_title": "Что делает input shaping"
+    "shaping_explainer_title": "Что делает input shaping",
+    "tuner_title": "Настройка шейпера по {{axis}}",
+    "tuner_type": "Шейпер",
+    "tuner_freq": "Частота: {{freq}} Гц",
+    "tuner_damping": "Коэффициент затухания",
+    "tuner_vibrations": "Ожидаемые вибрации",
+    "tuner_plant_model": "Принтер (модель)",
+    "tuner_plant_measured": "Принтер (измерено)",
+    "tuner_combined": "Принтер × {{type}}",
+    "tuner_plant_model_note": "Кривая принтера — модель по fr {{fr}} Гц и ζ {{zeta}}, а не измерение.",
+    "tuner_plant_measured_note": "Кривая принтера измерена. Из её фазы убрана постоянная задержка {{ms}} мс (фильтр датчика и сдвиг часов).",
+    "tuner_chart_magnitude": "Принтер × шейпер: амплитуда",
+    "tuner_chart_phase": "Принтер × шейпер: фаза",
+    "tuner_coherence_note": "Серые полосы: когерентность ниже 0,8, там измерение ненадёжно.",
+    "tuner_apply_body": "Klipper сразу применит {{type}} на {{freq}} Гц, затухание {{damping}}, по {{axis}}. Это действует до перезапуска Klipper, если не сохранить конфигурацию.",
+    "tuner_temporary": "Применение временное: до перезапуска Klipper. Сохраните конфигурацию, чтобы оставить его."
   },
   "help": {
     "about": "О разделе «{{topic}}»",
