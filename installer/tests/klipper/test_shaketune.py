@@ -8,6 +8,7 @@ what is refused before any motion."""
 from __future__ import annotations
 
 import array
+import contextlib
 import json
 import math
 import socket
@@ -93,6 +94,50 @@ class GCmd:
         self.messages.append(msg)
 
 
+# QIDI's struct pull_move (coverage-work/s0b-2 chelper/__init__.py:84-89), the same as Klipper v0.14's.
+PULL_MOVE_CDEF = """
+    struct pull_move {
+        double print_time, move_t;
+        double start_v, accel;
+        double start_x, start_y, start_z;
+        double x_r, y_r, z_r;
+    };
+"""
+PULL_MOVE_FIELDS = ("print_time", "move_t", "start_v", "accel", "start_x", "start_y", "start_z", "x_r", "y_r", "z_r")
+
+
+class FakeTrapq:
+    """The toolhead's planned moves, oldest first, each the 10 fields of struct pull_move."""
+
+    def __init__(self):
+        self.rows = []
+        self.calls = []
+
+
+def fake_chelper(missing=False):
+    """A chelper module whose trapq_extract_old reads a FakeTrapq as Klipper's does (trapq.c:261-288): newest
+    first, at most max rows, stopping at a move that ended by start_time and skipping moves from end_time on."""
+    import cffi
+    ffi = cffi.FFI()
+    ffi.cdef(PULL_MOVE_CDEF)
+
+    def trapq_extract_old(tq, p, max_rows, start_time, end_time):
+        tq.calls.append((start_time, end_time))
+        count = 0
+        for row in reversed(tq.rows):
+            if start_time >= row[0] + row[1] or count >= max_rows:
+                break
+            if end_time <= row[0]:
+                continue
+            for name, value in zip(PULL_MOVE_FIELDS, row):
+                setattr(p[count], name, value)
+            count += 1
+        return count
+
+    lib = types.SimpleNamespace() if missing else types.SimpleNamespace(trapq_extract_old=trapq_extract_old)
+    return types.SimpleNamespace(get_ffi=lambda: (ffi, lib))
+
+
 class ToolHead:
     """Print time advances with each move and dwell, each move from rest to rest at the acceleration set. Records
     every move with the acceleration it ran at, and the print times it ran between."""
@@ -111,6 +156,31 @@ class ToolHead:
         if max_accel_cap is not None:
             self.max_accel_cap = max_accel_cap
         self.lookahead = types.SimpleNamespace(get_last=lambda: None)
+        # The trapq: rows Klipper has planned, and rows of moves queued since, which it plans as the next move
+        # arrives or the queue is flushed. finalize_late keeps the last move's rows from the batch that wait_moves
+        # delivers, as when finalizing lags the accelerometer.
+        self.trapq = FakeTrapq()
+        self.queued = []
+        self.finalize_late = False
+
+    def get_trapq(self):
+        return self.trapq
+
+    def _plan(self):
+        self.trapq.rows.extend(self.queued)
+        self.queued = []
+
+    def _queue_rows(self, start, newpos, distance, speed, accel):
+        """A move from rest to rest as trapq_append stores it: its acceleration, cruise and deceleration."""
+        axes_r = [(n - p) / distance for n, p in zip(newpos[:3], self.position[:3])]
+        peak = min(speed, math.sqrt(distance * accel))
+        accel_t = peak / accel
+        cruise_t = (distance - peak * accel_t) / peak
+        t = start
+        for move_t, start_v, a in ((accel_t, 0., accel), (cruise_t, peak, 0.), (accel_t, peak, -accel)):
+            if move_t > 1e-12:
+                self.queued.append((t, move_t, start_v, a, *self.position[:3], *axes_r))
+                t += move_t
 
     def get_status(self, eventtime):
         return {"max_velocity": self.max_velocity, "max_accel": self.max_accel,
@@ -129,10 +199,12 @@ class ToolHead:
             raise CommandError("Move out of range")
         if self.on_move is not None:
             self.on_move(newpos, speed)
+        self._plan()
         self.printer.chip.deliver(self.print_time)
         distance = math.dist(newpos[:3], self.position[:3])
         start = self.print_time
         if distance:
+            self._queue_rows(start, newpos, distance, max(min(speed, self.max_velocity), 1.), self.max_accel)
             speed = max(min(speed, self.max_velocity), 1.)
             accel = self.max_accel
             if distance >= speed * speed / accel:
@@ -151,7 +223,10 @@ class ToolHead:
         self.print_time += delay
 
     def wait_moves(self):
+        if not self.finalize_late:
+            self._plan()
         self.printer.chip.deliver(self.print_time)
+        self._plan()
 
     def register_lookahead_callback(self, callback):
         # Moves are planned as they're queued, so the queue ends now.
@@ -483,6 +558,7 @@ def capture_records(raw: bytes):
             values = struct.unpack("<%dd" % (record["n"] * 4), raw[offset:offset + size])
             offset += size
             samples = [tuple(values[i:i + 4]) for i in range(0, len(values), 4)]
+        offset += record.get("moves", 0) * 56
         records.append((line, record, samples))
     return records
 
@@ -1212,6 +1288,180 @@ class MovesRecordTest(unittest.TestCase):
         # Past the header, whose creation time can differ.
         plain = self.capture(lambda c: None).split(b"\n", 1)[1]
         self.assertEqual(self.capture(lambda c: c.moves("X", [])).split(b"\n", 1)[1], plain)
+
+
+def ideal_rows(seq, start, axis=0):
+    """A test sequence as an ideal planner queues it on the trapq: one row per segment, split where the velocity
+    changes sign, as the resonance test executor splits the move. Speeds are positive and the direction is in axes_r,
+    as trapq_append stores them."""
+    rows = []
+    v = last_t = 0.
+    for next_t, accel, _ in seq:
+        pieces = []
+        v_end = v + accel * (next_t - last_t)
+        if v * v_end < 0:
+            t_zero = last_t - v / accel
+            pieces = [(last_t, t_zero, v), (t_zero, next_t, 0.)]
+        else:
+            pieces = [(last_t, next_t, v)]
+        for t0, t1, v0 in pieces:
+            moving = v0 if v0 else accel
+            sign = 1. if moving > 0 else -1.
+            axes_r = [0., 0., 0.]
+            axes_r[axis] = sign
+            rows.append((start + t0, t1 - t0, abs(v0), accel * sign, 0., 0., 0., *axes_r))
+        v, last_t = v_end, next_t
+    return rows
+
+
+class MoveReadTest(unittest.TestCase):
+    def use_chelper(self, module):
+        sys.modules["chelper"] = module
+        self.addCleanup(sys.modules.pop, "chelper", None)
+
+    @staticmethod
+    def recorded(printer, index=0):
+        """The names the moves records of a capture were for, and their rows."""
+        records = move_records(printer.captures[index])
+        return {name for name, _ in records}, [row for _, block in records for row in block]
+
+    def stream(self, printer, translation=True):
+        if translation:
+            printer.chip.ffreader = types.SimpleNamespace(clock_sync=types.SimpleNamespace(
+                get_time_translation=lambda: (12.5, 4000, 1. / 1600.)))
+        path = temp_path("vo-moves-") / "c.vost"
+        capture = shaketune.accel_capture.Capture(str(path), "input_shaper", {}, "vo-shaketune-capture", 1)
+        stream = shaketune.Stream(printer, printer.chip, capture, record_moves=True)
+        stream.start()
+        stream.begin("X")
+        return stream, capture, path
+
+    @staticmethod
+    def pulled(rows):
+        return [row[:4] + row[7:] for row in rows]
+
+    def test_both_delivery_paths_record_the_tests_moves(self) -> None:
+        for bulk in (True, False):
+            with self.subTest(bulk=bulk):
+                self.use_chelper(fake_chelper())
+                printer = Printer(bulk=bulk)
+                printer.run("AXES_SHAPER_CALIBRATION", AXIS="X", FREQ_START=5, FREQ_END=12)
+                names, rows = self.recorded(printer)
+                self.assertEqual(names, {"X"})
+                # Every move from the start of the test on, oldest first, each once.
+                travel_end = printer.toolhead.spans[0][1]
+                self.assertGreaterEqual(rows[0][0], travel_end)
+                want = [row for row in self.pulled(printer.toolhead.trapq.rows) if row[0] >= rows[0][0]]
+                self.assertEqual(rows, want)
+                self.assertGreater(len(rows), 100)
+                self.assertTrue(all(b[0] > a[0] for a, b in zip(rows, rows[1:])))
+
+    def test_a_batch_of_2500_moves_is_read_whole_and_once(self) -> None:
+        self.use_chelper(fake_chelper())
+        printer = Printer()
+        head = printer.toolhead
+        stream, capture, path = self.stream(printer)
+        rows = [(10. + i * .001, .001, 1., 1000., 0., 0., 0., 1., 0., 0.) for i in range(2800)]
+        head.trapq.rows.extend(rows[:2500])
+        head.print_time = 12.5
+        printer.chip.deliver(head.print_time)
+        # Each call fills at most 1024 rows, so a full one is read on from its oldest row's time.
+        self.assertEqual([end for _, end in head.trapq.calls], [math.inf, rows[1476][0], rows[452][0]])
+        head.trapq.rows.extend(rows[2500:])
+        head.print_time = 12.8
+        printer.chip.deliver(head.print_time)
+        self.assertEqual(head.trapq.calls[-1], (12.5, math.inf))
+        stream.finish(GCmd())
+        capture.finish()
+        recorded = [r for _, block in move_records(path.read_bytes()) for r in block]
+        self.assertEqual(recorded, self.pulled(rows))
+        timebase = [r for _, r, _ in capture_records(path.read_bytes()) if "timebase" in r]
+        self.assertTrue(timebase)
+        self.assertEqual(timebase[0], {"m": "X", "timebase": [12.5, 4000, 1. / 1600.]})
+
+    def test_moves_finalized_after_the_last_sample_are_recorded(self) -> None:
+        self.use_chelper(fake_chelper())
+        printer = Printer()
+        head = printer.toolhead
+        head.finalize_late = True
+        wait_moves = head.wait_moves
+
+        def last_batch_then_plan():
+            # The accelerometer's last batch comes before the last moves are planned.
+            wait_moves()
+            printer.chip.next_time = None
+
+        head.wait_moves = last_batch_then_plan
+        printer.run("AXES_SHAPER_CALIBRATION", AXIS="X", FREQ_START=5, FREQ_END=12)
+        _, rows = self.recorded(printer)
+        self.assertEqual(rows[-1], self.pulled(printer.toolhead.trapq.rows)[-1])
+
+    def test_a_real_sweep_reads_back_as_its_sequence(self) -> None:
+        # Klipper's test from 10 to 200 Hz at 150 mm/s^2 per Hz and 1 Hz/s, with the sweep on top, as an ideal
+        # planner queues it, read in the accelerometer's 0.5 s batches.
+        self.use_chelper(fake_chelper())
+        printer = Printer()
+        head = printer.toolhead
+        seq = shaketune.sweeping_test(shaketune.pulse_test(10., 200., 150., 1.), 400., 1.2)
+        stream, capture, path = self.stream(printer)
+        start = head.print_time
+        rows = ideal_rows(seq, start)
+        index = 0
+        while index < len(rows):
+            head.print_time += .5
+            while index < len(rows) and rows[index][0] + rows[index][1] <= head.print_time:
+                head.trapq.rows.append(rows[index])
+                index += 1
+            printer.chip.deliver(head.print_time)
+        stream.finish(GCmd())
+        capture.finish()
+        recorded = [r for _, block in move_records(path.read_bytes()) for r in block]
+        self.assertEqual(recorded, self.pulled(rows))
+        # Acceleration along X: the sequence's, segment by segment.
+        accel = [r[3] * r[4] for r in recorded]
+        seq_accel = [a for _, a, _ in seq]
+        self.assertEqual(sorted(set(accel)), sorted(set(seq_accel)))
+        duration = seq[-1][0]
+        self.assertAlmostEqual(duration, 190., delta=.1)
+        # 487 rows a second, 5.2 MB of moves.
+        self.assertAlmostEqual(len(recorded) / duration, 487.2, delta=.1)
+        self.assertEqual(len(recorded), 92575)
+
+    def test_no_moves_record_without_the_switch_or_the_symbol(self) -> None:
+        captures = []
+        for chelper, options in ((None, {"record_moves": False}), (fake_chelper(), {"record_moves": False}),
+                                 (fake_chelper(missing=True), {})):
+            if chelper is not None:
+                self.use_chelper(chelper)
+            printer = Printer(options=options)
+            with self.assertLogs(level="INFO") if options == {} else contextlib.nullcontext() as logs:
+                printer.run("AXES_SHAPER_CALIBRATION", AXIS="X", FREQ_START=5, FREQ_END=12)
+            if options == {}:
+                self.assertTrue(any("trapq_extract_old" in line for line in logs.output))
+            captures.append(printer.captures[0].split(b"\n", 1)[1])
+            sys.modules.pop("chelper", None)
+        self.assertEqual(self.recorded_none(captures), True)
+        self.assertEqual(captures[0], captures[1])
+        self.assertEqual(captures[0], captures[2])
+
+    @staticmethod
+    def recorded_none(captures):
+        return all(b'"moves"' not in raw and b'"timebase"' not in raw for raw in captures)
+
+    def test_no_timebase_record_without_the_chips_clock_translation(self) -> None:
+        self.use_chelper(fake_chelper())
+        printer = Printer()
+        with self.assertLogs(level="INFO") as logs:
+            stream, capture, path = self.stream(printer, translation=False)
+        self.assertTrue(any("timebase" in line for line in logs.output))
+        printer.toolhead.trapq.rows.append((10., .1, 0., 1000., 0., 0., 0., 1., 0., 0.))
+        printer.toolhead.print_time = 10.5
+        printer.chip.deliver(10.5)
+        stream.finish(GCmd())
+        capture.finish()
+        raw = path.read_bytes()
+        self.assertEqual(len(move_records(raw)[0][1]), 1)
+        self.assertNotIn(b'"timebase"', raw)
 
 
 class UpstreamShakeTuneTest(unittest.TestCase):

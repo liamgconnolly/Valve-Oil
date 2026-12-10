@@ -520,6 +520,9 @@ class ShakeTune:
             'keep_raw_data': config.getboolean('keep_raw_data', False),
             'max_freq': config.getfloat('max_freq', 200., minval=100.),
             'timeout': config.getfloat('timeout', 600., above=0.),
+            # The input shaper test records the moves Klipper planned, for
+            # the response's phase.
+            'record_moves': config.getboolean('record_moves', True),
         }
         # Upstream's; samples are never held, so it means nothing here.
         config.getint('measurements_chunk_size', 2, minval=2)
@@ -1111,12 +1114,12 @@ class ShakeTune:
             _remove(os.path.join(folder, name))
             _remove(os.path.join(folder, name[:-len(".json")] + ".vost"))
 
-    def _measure(self, gcmd, chip, capture, steps):
+    def _measure(self, gcmd, chip, capture, steps, record_moves=False):
         """Record a chip through steps of (name, before, moves), or (name,
         before, moves, (seq, offset)) for a test sequence that starts offset
         seconds into the measurement. Each step's moves are one measurement;
         its before moves, such as travel to the start, are not."""
-        stream = Stream(self.printer, chip, capture)
+        stream = Stream(self.printer, chip, capture, record_moves)
         stream.start()
         try:
             for step in steps:
@@ -1270,7 +1273,8 @@ class ShakeTune:
                 gcmd.respond_info("Measuring %s..." % (label,))
                 self._measure(gcmd, chip, capture,
                               [(label, None, lambda d=vib_dir: run(seq, d),
-                                (seq, 0.))])
+                                (seq, 0.))],
+                              self.settings['record_moves'])
                 capture.finish()
         except BaseException:
             for capture, _ in captures:

@@ -12,6 +12,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
 import array
+import bisect
 import datetime
 import itertools
 import json
@@ -19,6 +20,7 @@ import logging
 import os
 import shutil
 import sys
+import time
 
 # How long to wait after the last move for the accelerometer's batch that
 # covers it; batches come every 0.5 s.
@@ -26,6 +28,11 @@ TAIL_SECONDS = 2.
 # A moves record's fields, Klipper's struct pull_move without start_x/y/z.
 MOVE_FIELDS = ("print_time", "move_t", "start_v", "accel", "x_r", "y_r",
                "z_r")
+# Where those fields are among struct pull_move's 10 doubles.
+PULL_COLUMNS = (0, 1, 2, 3, 7, 8, 9)
+PULL_DOUBLES = 10
+# Rows read from the trapq per call.
+PULL_ROWS = 1024
 
 
 def remove(path):
@@ -84,6 +91,10 @@ class Capture:
         self.file.write(_encode({"m": name, "moves": count,
                                  "fields": list(MOVE_FIELDS)},
                                 _sample_bytes(array.array("d", values))))
+    def timebase(self, name, translation):
+        """The accelerometer's clock translation (time base, chip clock,
+        seconds per chip tick) when a batch arrived."""
+        self.file.write(_encode({"m": name, "timebase": list(translation)}))
     def finish(self):
         self.file.write(_encode({"end": True}))
         self.file.close()
@@ -134,11 +145,77 @@ class SpooledCapture:
         remove(self.path)
 
 
+class MoveReader:
+    """Reads the moves Klipper planned from the toolhead's trapq with the C
+    helper's trapq_extract_old, each move once, oldest first. Klipper keeps
+    30 s of history, so it is read with each accelerometer batch."""
+    def __init__(self, toolhead, ffi_main, ffi_lib):
+        self.extract = ffi_lib.trapq_extract_old
+        self.trapq = toolhead.get_trapq()
+        self.ffi = ffi_main
+        self.buf = ffi_main.new("struct pull_move[%d]" % (PULL_ROWS,))
+        self.row_bytes = ffi_main.sizeof("struct pull_move")
+        # The end of the newest move read, the next read's start, and that
+        # move's start: a move starting there or earlier was read before.
+        self.high_water = None
+        self.newest = float("-inf")
+        self.reads = 0
+        self.rows = 0
+        self.seconds_max = self.seconds_total = 0.
+    def read(self):
+        """The fields of MOVE_FIELDS of each move since the last read, row
+        after row. A move still planned is read whole; one that ended by
+        the last read is not read again."""
+        start = self.high_water
+        blocks = []
+        end = float("inf")
+        while True:
+            # Newest first; a full buffer is read on from its oldest move.
+            count = self.extract(self.trapq, self.buf, PULL_ROWS, start, end)
+            if count <= 0:
+                break
+            block = array.array("d")
+            block.frombytes(self.ffi.buffer(self.buf, count * self.row_bytes))
+            blocks.append(block)
+            if count < PULL_ROWS:
+                break
+            end = block[(count - 1) * PULL_DOUBLES]
+        columns = [array.array("d") for _ in PULL_COLUMNS]
+        for block in reversed(blocks):
+            for column, index in zip(columns, PULL_COLUMNS):
+                column.extend(block[index::PULL_DOUBLES][::-1])
+        times = columns[0]
+        if not times:
+            return array.array("d")
+        first = bisect.bisect_right(times, self.newest)
+        self.high_water = max(start, times[-1] + columns[1][-1])
+        self.newest = max(self.newest, times[-1])
+        return array.array("d", itertools.chain.from_iterable(
+            zip(*(column[first:] for column in columns))))
+
+
+def _move_reader(toolhead, owner):
+    """A MoveReader for the toolhead, or None where the C helper can't
+    read the trapq."""
+    try:
+        import chelper
+        ffi_main, ffi_lib = chelper.get_ffi()
+    except Exception:
+        logging.info("%s: no C helper, so no moves are recorded", owner)
+        return None
+    if not hasattr(ffi_lib, 'trapq_extract_old') \
+            or not hasattr(toolhead, 'get_trapq'):
+        logging.info("%s: the C helper has no trapq_extract_old, so no"
+                     " moves are recorded", owner)
+        return None
+    return MoveReader(toolhead, ffi_main, ffi_lib)
+
+
 class Stream:
     """Records one accelerometer into a capture while it runs. Each
     measurement is a window of print time; samples outside every window are
     dropped. Each batch is written as it arrives, and no sample is kept."""
-    def __init__(self, printer, chip, capture):
+    def __init__(self, printer, chip, capture, record_moves=False):
         self.printer = printer
         self.reactor = printer.get_reactor()
         self.toolhead = printer.lookup_object('toolhead')
@@ -151,6 +228,20 @@ class Stream:
         self.finishing = False
         self.counts = {}
         self.helper = self.timer = None
+        # With record_moves, each batch also records the moves Klipper
+        # planned since the last one, and the chip's clock translation.
+        self.moves = self.translation = None
+        if record_moves:
+            self.moves = _move_reader(self.toolhead, "vo_accel_capture")
+        if self.moves is not None:
+            clock_sync = getattr(getattr(chip, 'ffreader', None),
+                                 'clock_sync', None)
+            self.translation = getattr(clock_sync, 'get_time_translation',
+                                       None)
+            if self.translation is None:
+                logging.info("vo_accel_capture: %s has no clock translation,"
+                             " so the capture has no timebase record",
+                             getattr(chip, 'name', 'the accelerometer'))
     def start(self):
         bulk = getattr(self.chip, 'batch_bulk', None)
         if bulk is not None and hasattr(bulk, 'add_client'):
@@ -164,6 +255,8 @@ class Stream:
     def begin(self, name):
         self.windows.append(
             [name, self.toolhead.get_last_move_time(), None])
+        if self.moves is not None and self.moves.high_water is None:
+            self.moves.high_water = self.windows[-1][1]
         self.counts.setdefault(name, 0)
     def end(self):
         self.windows[-1][2] = self.toolhead.get_last_move_time()
@@ -183,7 +276,23 @@ class Stream:
             self.helper.is_finished = True
             return self.reactor.NEVER
         return eventtime + .1
+    def _record_moves(self):
+        if self.moves is None or not self.windows:
+            return
+        began = time.perf_counter()
+        name = self.windows[min(self.index, len(self.windows) - 1)][0]
+        rows = self.moves.read()
+        self.capture.moves(name, rows)
+        if self.translation is not None:
+            self.capture.timebase(name, self.translation())
+        spent = time.perf_counter() - began
+        moves = self.moves
+        moves.reads += 1
+        moves.rows += len(rows) // len(MOVE_FIELDS)
+        moves.seconds_total += spent
+        moves.seconds_max = max(moves.seconds_max, spent)
     def _take(self, msg):
+        self._record_moves()
         data = msg.get('data') if isinstance(msg, dict) else None
         if not data:
             return
@@ -237,6 +346,9 @@ class Stream:
         if self.windows and self.windows[-1][2] is None:
             self.end()
         self.toolhead.wait_moves()
+        # The last moves are planned only once wait_moves flushed them,
+        # which can be after the batch that ends the last window.
+        self._record_moves()
         self.finishing = bool(self.windows)
         deadline = self.reactor.monotonic() + TAIL_SECONDS
         while not self.done:
@@ -245,6 +357,12 @@ class Stream:
                 break
             self.reactor.pause(now + .05)
         self.stop()
+        moves = self.moves
+        if moves is not None and moves.reads:
+            logging.info("vo_accel_capture: read %d moves in %d reads,"
+                         " %.2f ms at most, %.2f ms on average", moves.rows,
+                         moves.reads, moves.seconds_max * 1000.,
+                         moves.seconds_total * 1000. / moves.reads)
         empty = [name for name, count in self.counts.items() if not count]
         if empty:
             raise gcmd.error(
