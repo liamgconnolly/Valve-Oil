@@ -23,6 +23,9 @@ import sys
 # How long to wait after the last move for the accelerometer's batch that
 # covers it; batches come every 0.5 s.
 TAIL_SECONDS = 2.
+# A moves record's fields, Klipper's struct pull_move without start_x/y/z.
+MOVE_FIELDS = ("print_time", "move_t", "start_v", "accel", "x_r", "y_r",
+               "z_r")
 
 
 def remove(path):
@@ -72,6 +75,15 @@ class Capture:
         """An axes map move's rest windows before and after it."""
         self.file.write(_encode({"m": name,
                                  "rest": [list(w) for w in windows]}))
+    def moves(self, name, values):
+        """The toolhead's planned moves during a measurement: MOVE_FIELDS
+        of each move as little-endian doubles, oldest first."""
+        count = len(values) // len(MOVE_FIELDS)
+        if not count:
+            return
+        self.file.write(_encode({"m": name, "moves": count,
+                                 "fields": list(MOVE_FIELDS)},
+                                _sample_bytes(array.array("d", values))))
     def finish(self):
         self.file.write(_encode({"end": True}))
         self.file.close()

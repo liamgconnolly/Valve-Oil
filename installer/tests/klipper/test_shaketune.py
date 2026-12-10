@@ -7,6 +7,7 @@ and through vo_resonance_sweep on QIDI's, and check what reaches the capture fil
 what is refused before any motion."""
 from __future__ import annotations
 
+import array
 import json
 import math
 import socket
@@ -1169,6 +1170,48 @@ class CaptureRecordsTest(unittest.TestCase):
             (t0, t1), (t2, t3) = record["rest"]
             for got, want in ((t0, start - .5), (t1, start), (t2, end), (t3, end + .5)):
                 self.assertAlmostEqual(got, want, delta=1e-9)
+
+
+MOVE_FIELDS = ["print_time", "move_t", "start_v", "accel", "x_r", "y_r", "z_r"]
+
+
+def move_records(raw: bytes):
+    """A capture's moves records: [(name, [(print_time, move_t, start_v, accel, x_r, y_r, z_r)])]."""
+    offset = 0
+    found = []
+    while offset < len(raw):
+        end = raw.index(b"\n", offset)
+        record = json.loads(raw[offset:end])
+        offset = end + 1
+        size = record.get("n", 0) * 32 + record.get("moves", 0) * 56
+        if "moves" in record:
+            assert record["fields"] == MOVE_FIELDS, record
+            values = struct.unpack("<%dd" % (record["moves"] * 7), raw[offset:offset + size])
+            found.append((record["m"], [tuple(values[i:i + 7]) for i in range(0, len(values), 7)]))
+        offset += size
+    return found
+
+
+class MovesRecordTest(unittest.TestCase):
+    def capture(self, write):
+        path = temp_path("vo-moves-") / "c.vost"
+        capture = shaketune.accel_capture.Capture(str(path), "input_shaper", {"axis": "x"}, "vo-shaketune-capture", 1)
+        capture.samples("X", array.array("d", [1., 2., 3., 4.]))
+        write(capture)
+        capture.finish()
+        return path.read_bytes()
+
+    def test_moves_round_trip(self) -> None:
+        rows = [(10., .005, 0., 3000., 1., 0., 0.), (10.005, .005, 15., -3000., 1., 0., 0.)]
+        raw = self.capture(lambda c: c.moves("X", [v for row in rows for v in row]))
+        self.assertEqual(move_records(raw), [("X", rows)])
+        line = b'{"m":"X","moves":2,"fields":["print_time","move_t","start_v","accel","x_r","y_r","z_r"]}\n'
+        self.assertIn(line + struct.pack("<14d", *rows[0], *rows[1]), raw)
+
+    def test_a_capture_without_moves_is_unchanged(self) -> None:
+        # Past the header, whose creation time can differ.
+        plain = self.capture(lambda c: None).split(b"\n", 1)[1]
+        self.assertEqual(self.capture(lambda c: c.moves("X", [])).split(b"\n", 1)[1], plain)
 
 
 class UpstreamShakeTuneTest(unittest.TestCase):
