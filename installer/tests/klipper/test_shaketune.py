@@ -1464,6 +1464,63 @@ class MoveReadTest(unittest.TestCase):
         self.assertNotIn(b'"timebase"', raw)
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "Klipper's C helper builds on Linux")
+class TrapqExtractTest(unittest.TestCase):
+    """MoveReader against Klipper's own trapq.c (klipper/klippy/chelper, built in a temporary copy)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        root = temp_path("vo-chelper-")
+        shutil.copytree(REPO_ROOT / "klipper/klippy/chelper", root / "chelper",
+                        ignore=shutil.ignore_patterns("c_helper.so", "__pycache__"))
+        cls.chelper = load_source("vo_test_chelper", root / "chelper/__init__.py")
+        cls.ffi, cls.lib = cls.chelper.get_ffi()
+
+    def trapq(self, count, finalize_until=None):
+        """count moves of 1 ms from print time 10, each a speed-up at 1000 mm/s^2 along X; the moves that end by
+        finalize_until moved to the history."""
+        tq = self.ffi.gc(self.lib.trapq_alloc(), self.lib.trapq_free)
+        for i in range(count):
+            self.lib.trapq_append(tq, 10. + i * .001, .001, 0., 0., 0., 0., 0., 1., 0., 0., 1., 1., 1000.)
+        if finalize_until is not None:
+            self.lib.trapq_finalize_moves(tq, finalize_until, 0.)
+        return tq
+
+    def extract(self, tq, start, end, max_rows=4096):
+        buf = self.ffi.new("struct pull_move[%d]" % max_rows)
+        count = self.lib.trapq_extract_old(tq, buf, max_rows, start, end)
+        return [buf[i].print_time for i in range(count)]
+
+    def test_newest_first_and_the_boundary_rule(self) -> None:
+        for finalize_until in (None, 11., 100.):
+            with self.subTest(finalize_until=finalize_until):
+                tq = self.trapq(2500, finalize_until)
+                times = self.extract(tq, 0., math.inf)
+                self.assertEqual(len(times), 2500)
+                self.assertTrue(all(a > b for a, b in zip(times, times[1:])))
+                # A move that ended at start_time is not read; one from end_time on is skipped.
+                times = self.extract(tq, 10.010, 10.020)
+                self.assertAlmostEqual(times[0], 10.019)
+                self.assertAlmostEqual(times[-1], 10.010)
+
+    def test_the_reader_reads_past_a_full_buffer(self) -> None:
+        accel_capture = shaketune.accel_capture
+        for count in (accel_capture.PULL_ROWS, 2500):
+            with self.subTest(count=count):
+                tq = self.trapq(count, 11.)
+                head = types.SimpleNamespace(get_trapq=lambda: tq)
+                reader = accel_capture.MoveReader(head, self.ffi, self.lib)
+                reader.high_water = 10.
+                rows = reader.read()
+                times = rows[0::7]
+                self.assertEqual(len(times), count)
+                self.assertTrue(all(b > a for a, b in zip(times, times[1:])))
+                self.assertEqual(list(rows[1:7]), [.001, 1., 1000., 1., 0., 0.])
+                # Nothing new: nothing read again.
+                self.assertEqual(len(reader.read()), 0)
+
+
 class UpstreamShakeTuneTest(unittest.TestCase):
     def test_upstream_shaketune_keeps_its_commands(self) -> None:
         upstream = types.SimpleNamespace()
