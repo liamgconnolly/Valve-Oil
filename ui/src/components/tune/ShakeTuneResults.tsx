@@ -159,8 +159,8 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
           axis={axis}
           fr={data.fr}
           busy={busy}
-          // Stage B adds `frf`; it is used only once the printer check passes (spec gate before C4).
-          frf={MEASURED_PLANT_GATE_PASSED ? ((data as InputShaperData & { frf?: Frf | null }).frf ?? null) : null}
+          // The measured response is used only once the printer check has passed.
+          frf={MEASURED_PLANT_GATE_PASSED ? data.frf : null}
           initial={data.lowVibration ?? data.performance}
         />
       )}

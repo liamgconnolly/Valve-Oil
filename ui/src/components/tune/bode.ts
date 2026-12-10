@@ -1,11 +1,11 @@
 // Combined plant x shaper Bode views and the shaper tuner's pure state (spec bode-spec-plan.md, stage C).
-import { applyShaperCommand } from './shaketune'
+import { applyShaperCommand, type Frf } from './shaketune'
 import { maxAccel, remainingVibrations, shaperDefs, shaperResponse, shaperSmoothing } from './shaper-math'
 
 export type Bode = { db: number[]; phase: number[] }
 
 /** Measured plant H1c as stage B writes it in `data.frf` (delay already removed, stated in delay_s). */
-export type Frf = { freqs: number[]; mag_db: number[]; phase_deg: number[]; coherence: number[]; delay_s: number | null; flipped?: boolean; warnings?: string[] }
+export type { Frf }
 
 /**
  * Printer check before the measured plant ships (spec, stage B gate). Until it passes on a Q2, the tuner uses only the
@@ -68,7 +68,7 @@ export function tunerState(i: TunerInput) {
 }
 
 /** The plant on `freqs`: the measured H1c when given, else the model from fr and ζ. Coherence is null for the model. */
-export function plantOn(freqs: number[], fr: number, zeta: number, frf: Frf | null): Bode & { coherence: number[] | null; measured: boolean } {
+export function plantOn(freqs: number[], fr: number, zeta: number, frf: Pick<Frf, 'freqs' | 'mag_db' | 'phase_deg' | 'coherence'> | null): Bode & { coherence: number[] | null; measured: boolean } {
   if (!frf) return { ...plantModel(fr, zeta, freqs), coherence: null, measured: false }
   // shortcut: nearest-bin lookup, no interpolation; fine while H1 bins are as fine as the PSD's (both ~0.2-1 Hz).
   const idx = freqs.map((f) => {
