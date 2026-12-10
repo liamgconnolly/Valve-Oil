@@ -297,8 +297,11 @@ export type Frf = {
   /** [print time, change of the delay in s] */
   delay_steps: [number, number][]
   flipped: boolean
-  warnings: string[]
+  /** Each a code (phase_offset, delay_out_of_range, delay_band_narrow, no_delay_fit, distortion, sample_gap) and its numbers */
+  warnings: FrfWarning[]
 }
+
+export type FrfWarning = { code: string } & Record<string, number | string>
 
 function frfData(v: Json): Frf | null {
   if (!isObj(v)) return null
@@ -319,7 +322,9 @@ function frfData(v: Json): Frf | null {
       .filter((p) => p.length === 2 && p.every(Number.isFinite))
       .map((p) => [p[0], p[1]] as [number, number]),
     flipped: v.flipped === true,
-    warnings: strings(v.warnings),
+    warnings: (Array.isArray(v.warnings) ? v.warnings : []).filter(
+      (w: Json): w is FrfWarning => isObj(w) && typeof w.code === 'string',
+    ),
   }
 }
 

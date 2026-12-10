@@ -252,11 +252,11 @@ describe('parseResult', () => {
     const frf = {
       freqs: [10, 20], mag_db: [0.1, 0.4], phase_deg: [-1, -3], se_db: [0.05, 0.06], se_deg: [0.5, 0.6],
       coherence: [0.99, 0.98], m: [8, 8], distortion_db: [0.2, null], delay_s: 0.0025, delay_steps: [[20.5, 0.0005]],
-      flipped: false, warnings: ['w'],
+      flipped: false, warnings: [{ code: 'delay_out_of_range', ms: 12.5 }, 'not a warning'],
     }
     const r = parseResult(envelope('input_shaper', { calibration_data: { freq_bins: [0, 10], psd_sum: [1, 2] }, frf }))
     if (r?.tool !== 'input_shaper') throw new Error('not input shaper')
-    expect(r.data.frf).toEqual({ ...frf, distortion_db: [0.2, NaN], delay_steps: [[20.5, 0.0005]] })
+    expect(r.data.frf).toEqual({ ...frf, distortion_db: [0.2, NaN], warnings: [{ code: 'delay_out_of_range', ms: 12.5 }] })
     const none = parseResult(envelope('input_shaper', { calibration_data: { freq_bins: [0, 10], psd_sum: [1, 2] } }))
     if (none?.tool !== 'input_shaper') throw new Error('not input shaper')
     expect(none.data.frf).toBeNull()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { combined, lowCoherenceBands, plantModel, plantOn, predict, shaperBode, tunerState } from './bode'
+import { combined, lowCoherenceBands, plantModel, plantOn, predict, shaperBode, tunerShaper, tunerState } from './bode'
 import { applyShaperCommand, parseResult } from './shaketune'
 import raw from './fixtures/shaketune/input_shaper.json'
 import frf from './fixtures/shaketune/frf_simulated.json'
@@ -42,5 +42,18 @@ describe('bode', () => {
     const b = lowCoherenceBands(frf.freqs, p.coherence!)
     expect(b.length).toBe(2)
     expect(b[0].from).toBe(frf.freqs[0])
+  })
+
+  it('draws the measured plant only inside its measured band', () => {
+    const m = { freqs: [10, 11, 12], mag_db: [1, 2, 3], phase_deg: [-1, -2, -3], coherence: [1, 1, 1] }
+    const p = plantOn([5, 10, 11.4, 12, 20], 50, 0.1, m)
+    expect(p.db).toEqual([NaN, 1, 2, 3, NaN])
+    expect(p.coherence).toEqual([NaN, 1, 1, 1, NaN])
+  })
+
+  it('opens the tuner only on a shaper it knows', () => {
+    expect(tunerShaper(null)).toBe('mzv')
+    expect(tunerShaper({ name: 'EI' })).toBe('ei')
+    expect(tunerShaper({ name: 'smooth_zv' })).toBeNull()
   })
 })

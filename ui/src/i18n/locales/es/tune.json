@@ -444,7 +444,15 @@
     "tuner_chart_phase": "Impresora × shaper: fase",
     "tuner_coherence_note": "Bandas grises: coherencia menor que 0,8, donde la medición no es fiable.",
     "tuner_apply_body": "Klipper usa {{type}} a {{freq}} Hz, amortiguamiento {{damping}}, en {{axis}} al instante. Dura hasta que Klipper se reinicie, salvo que guardes la configuración.",
-    "tuner_temporary": "Aplicar es temporal: dura hasta que Klipper se reinicie. Guarda la configuración para conservarlo."
+    "tuner_temporary": "Aplicar lo establece ahora y lo deja preparado para el próximo SAVE_CONFIG, que lo escribe en printer.cfg.",
+    "frf_warn_unknown": "Aviso {{code}}.",
+    "frf_warn_sample_gap": "El acelerómetro omitió muestras (un hueco de {{ms}} ms); la fase cerca de él es menos fiable.",
+    "frf_warn_distortion": "Distorsión armónica de {{db}} dB por debajo de la resonancia: la respuesta no es lineal.",
+    "frf_warn_no_delay_fit": "Muy pocos puntos coherentes por debajo de la resonancia para ajustar el retardo; la fase aún incluye el retardo.",
+    "frf_warn_delay_band_narrow": "La resonancia a {{fr}} Hz es demasiado baja para ajustar el retardo por debajo; la fase aún incluye el retardo.",
+    "frf_warn_delay_out_of_range": "El retardo es de {{ms}} ms, fuera de -1 a 10 ms.",
+    "frf_warn_phase_offset": "La fase a 0 Hz está a {{deg}}° de 0° o 180°: el mapeo de ejes puede ser incorrecto.",
+    "frf_flipped": "El acelerómetro lee en sentido contrario al movimiento del cabezal en este eje; se invirtió su signo."
   },
   "help": {
     "about": "Acerca de {{topic}}",

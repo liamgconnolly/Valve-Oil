@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SIMULATED, not measured: writes src/components/tune/fixtures/shaketune/frf_simulated.json, a `frf` block in the
-// stage B format (bode-spec-plan.md B7) from the spec's 2nd-order plant model, so stage C can be desk-tested.
+// vo-services result's format from the 2nd-order plant model, to test the tuner's measured-plant view without a printer.
 // Run: node scripts/simulate-frf.mjs
 import { writeFileSync } from 'node:fs'
 const fn = 76.6, zeta = 0.091, tau = 0.0025

@@ -18,10 +18,11 @@ import {
   type ShakeTuneResult,
   type StaticData,
   type VibrationsData,
+  type FrfWarning,
 } from './shaketune'
-import { t } from '../../i18n'
+import { t, type MessageKey } from '../../i18n'
 import { DB_FLOOR, psdDb, shaperDefs, shaperResponse } from './shaper-math'
-import { MEASURED_PLANT_GATE_PASSED, SHAPER_LIMITS, TUNER_MAX_FREQ, combined, lowCoherenceBands, plantOn, shaperBode, tunerState, type Frf } from './bode'
+import { MEASURED_PLANT_GATE_PASSED, SHAPER_LIMITS, TUNER_MAX_FREQ, combined, lowCoherenceBands, plantOn, shaperBode, tunerShaper, tunerState, type Frf } from './bode'
 
 const hz = (v: number) => `${Math.round(v)}`
 const mmps = (v: number) => `${Math.round(v)}`
@@ -74,7 +75,7 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
   const [allShapers, setAllShapers] = useState(false)
   // Power in dB over log frequency by default, as a Bode plot; linear shows Klipper's own scale.
   const [linear, setLinear] = useState(false)
-  // dB relative to the summed spectrum's peak, as the spec chooses.
+  // dB relative to the summed spectrum's peak.
   const peak = Math.max(0, ...data.psd.sum.filter(Number.isFinite))
   const db = (y: number[]) => (linear ? y : psdDb(y, peak))
   const dbOf = (v: number) => (linear ? v : psdDb([v], peak)[0])
@@ -153,7 +154,7 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
         <LineChart x={data.freqs} series={series} marks={marks} hlines={thresholds} xLabel={hz} xMax={maxFreq} height={260} logX={!linear} />
       </ChartFrame>
       {shown.length > 0 && <ShaperBode data={data} shapers={shown} />}
-      {axis && data.fr != null && data.freqs.length > 0 && (
+      {axis && data.fr != null && data.freqs.length > 0 && tunerShaper(data.lowVibration ?? data.performance) && (
         <ShaperTuner
           data={data}
           axis={axis}
@@ -206,8 +207,7 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
 
 /**
  * Each shaper's own response H(f) as a Bode plot (magnitude in dB, phase in degrees, over log frequency), and the
- * spectrum after shaping estimated as PSD·|H|². Only magnitude: the printer's own phase needs a measurement we don't
- * have yet.
+ * spectrum after shaping estimated as PSD·|H|². The phase is the shaper's own; the printer's is in the tuner.
  */
 function ShaperBode({ data, shapers }: { data: InputShaperData; shapers: FittedShaper[] }) {
   const zeta = data.zeta ?? 0.1 // Klipper's DEFAULT_DAMPING_RATIO
@@ -253,19 +253,22 @@ function ShaperBode({ data, shapers }: { data: InputShaperData; shapers: FittedS
 
 /**
  * Pick a shaper type, frequency and damping and see the plant times the shaper as a Bode plot, with Klipper's predicted
- * vibrations, smoothing and max_accel. Apply sets it for the session only; Save config stays with the existing flow.
+ * vibrations, smoothing and max_accel. Apply sets it now and stages it for the next SAVE_CONFIG; saving stays with the
+ * existing flow.
  */
 export function ShaperTuner({ data, axis, fr, busy, frf, initial }: { data: InputShaperData; axis: string; fr: number; busy: boolean; frf: Frf | null; initial: FittedShaper | null }) {
   const zeta0 = data.zeta ?? 0.1
-  const [type, setType] = useState(initial?.name.toLowerCase() ?? 'mzv')
+  const [type, setType] = useState(tunerShaper(initial) ?? 'mzv')
   const [freq, setFreq] = useState(initial?.freq ?? fr)
+  // The field's text, so it can be cleared while typing; the last valid number drives the tuner.
+  const [dampingText, setDampingText] = useState(String(zeta0))
   const [damping, setDamping] = useState(zeta0)
   const st = useMemo(() => tunerState({ axis, type, freq, zeta: damping, freqs: data.freqs, psd: data.psd.sum, scv: data.scv }), [axis, type, freq, damping, data])
   const lim = SHAPER_LIMITS[type]
   const plant = useMemo(() => plantOn(data.freqs, fr, zeta0, frf), [data.freqs, fr, zeta0, frf])
   const shaper = shaperBode(type, st.freq, st.zeta, data.freqs)
   const both = combined(plant, shaper)
-  const bands = plant.coherence ? lowCoherenceBands(data.freqs, plant.coherence).map((b) => ({ ...b, color: 'rgb(128 128 128 / 0.18)' })) : []
+  const bands = plant.coherence ? lowCoherenceBands(data.freqs, plant.coherence).map((b) => ({ ...b, color: 'color-mix(in srgb, var(--color-ink-3) 18%, transparent)' })) : []
   const plantName = plant.measured ? t('tune.shaketune.tuner_plant_measured') : t('tune.shaketune.tuner_plant_model')
   const T = type.toUpperCase()
   const mag: LineSeries[] = [
@@ -310,7 +313,13 @@ export function ShaperTuner({ data, axis, fr, busy, frf, initial }: { data: Inpu
         </label>
         <label className="flex flex-col gap-1">
           {t('tune.shaketune.tuner_damping')}
-          <input type="number" className="input input-sm w-24" min={0.01} max={lim.maxDamping} step={0.001} value={damping} onChange={(e) => Number.isFinite(e.target.valueAsNumber) && setDamping(e.target.valueAsNumber)} />
+          <input type="number" className="input input-sm w-24" min={0.01} max={lim.maxDamping} step={0.001} value={dampingText}
+            onChange={(e) => {
+              setDampingText(e.target.value)
+              if (Number.isFinite(e.target.valueAsNumber)) setDamping(e.target.valueAsNumber)
+            }}
+            onBlur={() => setDampingText(String(st.zeta))}
+          />
         </label>
       </div>
       <div className="grid grid-cols-3 gap-2">
@@ -330,6 +339,14 @@ export function ShaperTuner({ data, axis, fr, busy, frf, initial }: { data: Inpu
         <LineChart x={data.freqs} series={phase} bands={bands} vlines={vlines} xLabel={hz} xMax={data.maxFreq ?? undefined} height={200} logX />
       </ChartFrame>
       {bands.length > 0 && <p className="text-[12.5px] text-ink-2">{t('tune.shaketune.tuner_coherence_note')}</p>}
+      {plant.measured && frf && (frf.flipped || frf.warnings.length > 0) && (
+        <ul className="list-disc pl-5 text-[12.5px] text-warn">
+          {frf.flipped && <li>{t('tune.shaketune.frf_flipped')}</li>}
+          {frf.warnings.map((w, i) => (
+            <li key={i}>{frfWarningText(w)}</li>
+          ))}
+        </ul>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <button className="btn btn-sm" disabled={busy} onClick={apply}>
           <Check size={14} /> {t('tune.shaketune.apply_shaper', { type: T, freq: st.freq.toFixed(1), axis: axis.toUpperCase() })}
@@ -338,6 +355,23 @@ export function ShaperTuner({ data, axis, fr, busy, frf, initial }: { data: Inpu
       </div>
     </section>
   )
+}
+
+const FRF_WARNINGS: Record<string, MessageKey> = {
+  phase_offset: 'tune.shaketune.frf_warn_phase_offset',
+  delay_out_of_range: 'tune.shaketune.frf_warn_delay_out_of_range',
+  delay_band_narrow: 'tune.shaketune.frf_warn_delay_band_narrow',
+  no_delay_fit: 'tune.shaketune.frf_warn_no_delay_fit',
+  distortion: 'tune.shaketune.frf_warn_distortion',
+  sample_gap: 'tune.shaketune.frf_warn_sample_gap',
+}
+
+/** A response warning in the UI's language; one this UI doesn't know, by its code. */
+function frfWarningText(w: FrfWarning): string {
+  const key = FRF_WARNINGS[w.code]
+  if (!key) return t('tune.shaketune.frf_warn_unknown', { code: w.code })
+  const num = (k: string, d: number) => (typeof w[k] === 'number' ? (w[k] as number).toFixed(d) : '?')
+  return t(key, { deg: num('deg', 0), ms: num('ms', 2), fr: num('fr', 1), db: num('db', 1) })
 }
 
 // ---------------------------------------------------------------- belts

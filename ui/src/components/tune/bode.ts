@@ -1,20 +1,26 @@
-// Combined plant x shaper Bode views and the shaper tuner's pure state (spec bode-spec-plan.md, stage C).
+// Combined plant x shaper Bode views and the shaper tuner's pure state.
 import { applyShaperCommand, type Frf } from './shaketune'
 import { maxAccel, remainingVibrations, shaperDefs, shaperResponse, shaperSmoothing } from './shaper-math'
 
 export type Bode = { db: number[]; phase: number[] }
 
-/** Measured plant H1c as stage B writes it in `data.frf` (delay already removed, stated in delay_s). */
+/** The measured plant, vo-services' `frf`: its delay (delay_s) and axis sign already taken out. */
 export type { Frf }
 
 /**
- * Printer check before the measured plant ships (spec, stage B gate). Until it passes on a Q2, the tuner uses only the
- * model plant even when a result carries `frf`.
+ * Whether the measured plant has been checked against a printer's (gain, delay, coherence). Until then the tuner uses
+ * only the model plant, even when a result carries `frf`.
  */
 export const MEASURED_PLANT_GATE_PASSED = false
 
+/** Unwrapped degrees, each against the last finite value before it; NaN stays NaN. */
 const unwrap = (p: number[]) => {
-  for (let i = 1; i < p.length; i++) p[i] -= 360 * Math.round((p[i] - p[i - 1]) / 360)
+  let last = NaN
+  for (let i = 0; i < p.length; i++) {
+    if (!Number.isFinite(p[i])) continue
+    if (Number.isFinite(last)) p[i] -= 360 * Math.round((p[i] - last) / 360)
+    last = p[i]
+  }
   return p
 }
 
@@ -57,6 +63,12 @@ export const SHAPER_LIMITS: Record<string, { minFreq: number; maxDamping: number
 }
 export const TUNER_MAX_FREQ = 150
 
+/** The shaper the tuner opens on: the fitted one's, MZV without one, null for a shaper it has no limits for. */
+export function tunerShaper(initial: { name: string } | null): string | null {
+  const name = initial?.name.toLowerCase() ?? 'mzv'
+  return name in SHAPER_LIMITS ? name : null
+}
+
 export type TunerInput = { axis: string; type: string; freq: number; zeta: number; freqs: number[]; psd: number[]; scv?: number | null }
 
 /** Clamped settings, the Apply command and the predicted stats for the tuner's current values. */
@@ -70,13 +82,18 @@ export function tunerState(i: TunerInput) {
 /** The plant on `freqs`: the measured H1c when given, else the model from fr and ζ. Coherence is null for the model. */
 export function plantOn(freqs: number[], fr: number, zeta: number, frf: Pick<Frf, 'freqs' | 'mag_db' | 'phase_deg' | 'coherence'> | null): Bode & { coherence: number[] | null; measured: boolean } {
   if (!frf) return { ...plantModel(fr, zeta, freqs), coherence: null, measured: false }
+  const lo = frf.freqs[0]
+  const hi = frf.freqs[frf.freqs.length - 1]
   // shortcut: nearest-bin lookup, no interpolation; fine while H1 bins are as fine as the PSD's (both ~0.2-1 Hz).
+  // Outside the measured band there is no plant to draw (-1).
   const idx = freqs.map((f) => {
+    if (!(f >= lo && f <= hi)) return -1
     let best = 0
     frf.freqs.forEach((g, j) => Math.abs(g - f) < Math.abs(frf.freqs[best] - f) && (best = j))
     return best
   })
-  return { db: idx.map((j) => frf.mag_db[j]), phase: unwrap(idx.map((j) => frf.phase_deg[j])), coherence: idx.map((j) => frf.coherence[j]), measured: true }
+  const pick = (v: number[]) => idx.map((j) => (j < 0 ? NaN : v[j]))
+  return { db: pick(frf.mag_db), phase: unwrap(pick(frf.phase_deg)), coherence: pick(frf.coherence), measured: true }
 }
 
 /** x ranges where coherence is under `min`, to grey out. */

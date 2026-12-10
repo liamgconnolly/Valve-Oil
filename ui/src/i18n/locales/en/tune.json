@@ -444,7 +444,15 @@
     "tuner_chart_phase": "Printer × shaper: phase",
     "tuner_coherence_note": "Grey bands: coherence under 0.8, where the measurement is unreliable.",
     "tuner_apply_body": "Klipper uses {{type}} at {{freq}} Hz, damping {{damping}}, on {{axis}} at once. It lasts until Klipper restarts unless you save config.",
-    "tuner_temporary": "Apply is temporary: it lasts until Klipper restarts. Save config to keep it."
+    "tuner_temporary": "Apply sets it now and stages it for the next SAVE_CONFIG, which writes it to printer.cfg.",
+    "frf_warn_unknown": "Warning {{code}}.",
+    "frf_warn_sample_gap": "The accelerometer skipped samples (a gap of {{ms}} ms); the phase near it is less reliable.",
+    "frf_warn_distortion": "Harmonic distortion of {{db}} dB below the resonance: the response isn't linear.",
+    "frf_warn_no_delay_fit": "Too few coherent points below the resonance to fit the delay; the phase still holds the delay.",
+    "frf_warn_delay_band_narrow": "The resonance at {{fr}} Hz is too low to fit the delay below it; the phase still holds the delay.",
+    "frf_warn_delay_out_of_range": "The delay is {{ms}} ms, outside -1 to 10 ms.",
+    "frf_warn_phase_offset": "The phase at 0 Hz is {{deg}}° from 0° or 180°: the axis mapping may be off.",
+    "frf_flipped": "The accelerometer reads against the toolhead's motion on this axis; its sign was flipped."
   },
   "help": {
     "about": "About {{topic}}",
