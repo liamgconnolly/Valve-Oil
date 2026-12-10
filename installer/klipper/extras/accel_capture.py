@@ -281,7 +281,13 @@ class Stream:
             return
         began = time.perf_counter()
         name = self.windows[min(self.index, len(self.windows) - 1)][0]
-        rows = self.moves.read()
+        try:
+            rows = self.moves.read()
+        except Exception:
+            # The measurement goes on without its moves.
+            logging.exception("vo_accel_capture: reading the moves failed")
+            self.moves = None
+            return
         self.capture.moves(name, rows)
         if self.translation is not None:
             self.capture.timebase(name, self.translation())

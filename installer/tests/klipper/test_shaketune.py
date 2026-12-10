@@ -1448,6 +1448,21 @@ class MoveReadTest(unittest.TestCase):
     def recorded_none(captures):
         return all(b'"moves"' not in raw and b'"timebase"' not in raw for raw in captures)
 
+    def test_a_failed_read_leaves_the_measurement_without_moves(self) -> None:
+        chelper = fake_chelper()
+        ffi, _ = chelper.get_ffi()
+
+        def refuse(*args):
+            raise TypeError("initializer for ctype 'struct trapq *' must be a cdata pointer")
+
+        self.use_chelper(types.SimpleNamespace(get_ffi=lambda: (ffi, types.SimpleNamespace(trapq_extract_old=refuse))))
+        printer = Printer()
+        with self.assertLogs(level="ERROR"):
+            printer.run("AXES_SHAPER_CALIBRATION", AXIS="X", FREQ_START=5, FREQ_END=12)
+        header, measurements, ended = parse_capture(printer.captures[0])
+        self.assertTrue(ended and measurements["X"])
+        self.assertEqual(move_records(printer.captures[0]), [])
+
     def test_no_timebase_record_without_the_chips_clock_translation(self) -> None:
         self.use_chelper(fake_chelper())
         printer = Printer()
