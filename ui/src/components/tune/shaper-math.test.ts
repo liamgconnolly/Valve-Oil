@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { parseResult } from './shaketune'
-import { logTicks, psdDb, shaperDefs, shaperResponse } from './shaper-math'
+import { estimateShaper, logTicks, maxAccel, psdDb, remainingVibrations, shaperDefs, shaperResponse, shaperSmoothing } from './shaper-math'
 
 const zeta = 0.1
 const df = Math.sqrt(1 - zeta ** 2)
@@ -33,6 +33,23 @@ describe('shaperDefs', () => {
     // EI keeps 5% at f0 by design
     expect(shaperResponse(shaperDefs('ei', 40, 0), [40]).mag[0]).toBeCloseTo(0.05, 2)
   })
+  // Expected values from the vendored klipper/klippy/extras/shaper_defs.py (init_shaper), printed to 10 digits.
+  it.each([
+    ['zvd', 50, 0.1, [1.0, 1.458495229, 0.5318020829], [0.0, 0.01005037815, 0.02010075631]],
+    ['ei', 50, 0.1, [0.35488138, 0.45299809, 0.19212053], [0.0, 0.01014480297, 0.02010075631]],
+    ['2hump_ei', 50, 0.1, [0.2586675, 0.3601195, 0.27290311, 0.10882055], [0.0, 0.010318112, 0.020164124, 0.029778526]],
+    ['3hump_ei', 50, 0.1, [0.2208542, 0.2772112, 0.25969944, 0.167055, 0.0751792], [0.0, 0.010810038, 0.02056102, 0.03011798, 0.039658542]],
+    ['zvd', 80, 0.05, [1.0, 1.708935786, 0.7301153802], [0.0, 0.006257827179, 0.01251565436]],
+    ['ei', 80, 0.05, [0.30688432, 0.4674588225, 0.2256568575], [0.0, 0.006284063109, 0.01251565436]],
+    ['2hump_ei', 80, 0.05, [0.2044000625, 0.3554155625, 0.3084572013, 0.1322375688], [0.0, 0.006330608438, 0.01254669563, 0.01867593984]],
+    ['3hump_ei', 80, 0.05, [0.159114525, 0.261722275, 0.28520218, 0.2020128125, 0.09194755], [0.0, 0.006429124688, 0.01263009219, 0.01876184062, 0.02484623078]],
+    ['mzv', 25, 0.1, [0.2928932188, 0.3268741504, 0.1823987435], [0.0, 0.01507556723, 0.03015113446]],
+  ])('%s at %d Hz, zeta %s matches Klipper', (name, f, z, A, T) => {
+    const s = shaperDefs(name, f, z)
+    expect(s.A).toHaveLength(A.length)
+    s.A.forEach((a, i) => expect(a).toBeCloseTo(A[i], 8))
+    s.T.forEach((t, i) => expect(t).toBeCloseTo(T[i], 10))
+  })
   it('throws on unknown shapers', () => expect(() => shaperDefs('nope', 40, 0.1)).toThrow())
 })
 
@@ -60,6 +77,27 @@ describe('shaperResponse', () => {
   })
 })
 
+// Expected values from the vendored klipper/klippy/extras/shaper_calibrate.py.
+describe("Klipper's shaper estimates", () => {
+  it('estimateShaper matches _estimate_shaper', () => {
+    const v = estimateShaper(shaperDefs('zv', 74.6, 0.091), 0.1, [10, 40, 74.6, 150])
+    ;[0.9551414214212718, 0.6084091397252792, 0.012056198818162497, 0.7315969489287211].forEach((e, i) => expect(v[i]).toBeCloseTo(e, 10))
+  })
+  it('remainingVibrations matches _estimate_remaining_vibrations', () => {
+    const r = remainingVibrations(shaperDefs('mzv', 45, 0.1), 0.1, [30, 40, 50, 60, 70], [1, 10, 100, 30, 1])
+    expect(r.vibrations).toBeCloseTo(0.016613707212657872, 10)
+    ;[0.35014555, 0.09719941, 0.07076713, 0.12439789, 0.07137706].forEach((e, i) => expect(r.vals[i]).toBeCloseTo(e, 7))
+  })
+  it.each([
+    ['zv', 74.6, 0.03406373765791905, 21632.902623301627],
+    ['ei', 60.2, 0.09097601760155674, 6595.144696566403],
+  ])('%s smoothing and max_accel match _get_shaper_smoothing and find_shaper_max_accel', (name, f, sm, acc) => {
+    const s = shaperDefs(name, f, 0.091)
+    expect(shaperSmoothing(s)).toBeCloseTo(sm, 12)
+    expect(maxAccel(s)).toBeCloseTo(acc, 4)
+  })
+})
+
 describe('psdDb', () => {
   it('is 10·log10 with a floor 80 dB under the peak', () => {
     expect(psdDb([100, 1, 0])).toEqual([20, 0, -60])
@@ -78,6 +116,10 @@ describe('the input shaper fixture', () => {
     const r = parseResult(raw)
     if (r?.tool !== 'input_shaper') throw new Error('not an input shaper result')
     expect(r.data.shapers.length).toBeGreaterThan(0)
+    const zv = r.data.shapers.find((s) => s.name === 'zv')!
+    // The fixture prints freq and zeta rounded, so this agrees to its printed digits only.
+    expect(shaperSmoothing(shaperDefs('zv', zv.freq, r.data.zeta ?? 0.1))).toBeCloseTo(0.034067, 4)
+    expect(Math.abs(maxAccel(shaperDefs('zv', zv.freq, r.data.zeta ?? 0.1)) / 21634 - 1)).toBeLessThan(1e-3)
     for (const s of r.data.shapers) expect(shaperResponse(shaperDefs(s.name, s.freq, r.data.zeta ?? 0.1), [s.freq]).db[0]).toBeLessThan(-6)
   })
 })

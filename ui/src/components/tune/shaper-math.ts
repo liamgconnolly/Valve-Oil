@@ -72,6 +72,74 @@ export function shaperResponse({ A, T }: Shaper, freqs: number[]) {
   return { mag, db, phase }
 }
 
+// Ported from Klipper's klippy/extras/shaper_calibrate.py, line for line.
+
+/** _estimate_shaper: the residual vibration left by a shaper on a damped oscillator, per test frequency (0..1). */
+export function estimateShaper({ A, T }: Shaper, zeta: number, freqs: number[]) {
+  const invD = 1 / A.reduce((s, a) => s + a, 0)
+  const tn = T[T.length - 1]
+  return freqs.map((f) => {
+    const omega = 2 * Math.PI * f
+    const omegaD = omega * Math.sqrt(1 - zeta ** 2)
+    let S = 0
+    let C = 0
+    for (let i = 0; i < A.length; i++) {
+      const w = A[i] * Math.exp(-zeta * omega * (tn - T[i]))
+      S += w * Math.sin(omegaD * T[i])
+      C += w * Math.cos(omegaD * T[i])
+    }
+    return Math.sqrt(S * S + C * C) * invD
+  })
+}
+
+/** _estimate_remaining_vibrations: the share of the PSD above max/20 that the shaper leaves, and the per-bin values. */
+export function remainingVibrations(shaper: Shaper, zeta: number, freqs: number[], psd: number[]) {
+  const vals = estimateShaper(shaper, zeta, freqs)
+  const threshold = Math.max(...psd) / 20 // SHAPER_VIBRATION_REDUCTION
+  let remaining = 0
+  let all = 0
+  psd.forEach((p, i) => {
+    remaining += Math.max(vals[i] * p - threshold, 0)
+    all += Math.max(p - threshold, 0)
+  })
+  return { vibrations: remaining / all, vals }
+}
+
+/** _get_shaper_smoothing (mm) at an acceleration and square corner velocity. */
+export function shaperSmoothing({ A, T }: Shaper, accel = 5000, scv = 5) {
+  const halfAccel = accel * 0.5
+  const invD = 1 / A.reduce((s, a) => s + a, 0)
+  let ts = 0
+  for (let i = 0; i < A.length; i++) ts += A[i] * T[i]
+  ts *= invD
+  let offset90 = 0
+  let offset180 = 0
+  for (let i = 0; i < A.length; i++) {
+    if (T[i] >= ts) offset90 += A[i] * (scv + halfAccel * (T[i] - ts)) * (T[i] - ts)
+    offset180 += A[i] * halfAccel * (T[i] - ts) ** 2
+  }
+  return Math.max(offset90 * invD * Math.SQRT2, offset180 * invD)
+}
+
+/** find_shaper_max_accel: the highest acceleration whose smoothing stays at or under 0.12 mm (Klipper's _bisect). */
+export function maxAccel(shaper: Shaper, scv = 5) {
+  const ok = (a: number) => shaperSmoothing(shaper, a, scv) <= 0.12
+  let left = 1
+  let right = 1
+  if (!ok(1e-9)) return 0
+  while (!ok(left)) {
+    right = left
+    left *= 0.5
+  }
+  if (right === left) while (ok(right)) right *= 2
+  while (right - left > 1e-8) {
+    const middle = (left + right) * 0.5
+    if (ok(middle)) left = middle
+    else right = middle
+  }
+  return left
+}
+
 /** A power spectrum in dB (10·log10), floored 80 dB under its peak so zeros stay drawable. */
 export function psdDb(psd: number[]) {
   const max = Math.max(0, ...psd.filter(Number.isFinite))
