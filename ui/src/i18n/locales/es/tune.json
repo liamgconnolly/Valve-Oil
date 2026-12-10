@@ -419,7 +419,14 @@
     "seconds": "{{value}} s",
     "unit_db": "dB",
     "scale_db": "dB, log",
-    "scale_linear": "Lineal"
+    "scale_linear": "Lineal",
+    "unit_deg": "grados",
+    "chart_shaper_magnitude": "Respuesta del shaper, magnitud",
+    "chart_shaper_phase": "Respuesta del shaper, fase",
+    "chart_after_shaping": "Espectro estimado tras el shaping",
+    "after_shaping": "{{type}} tras el shaping",
+    "after_shaping_note": "Una estimación solo de magnitud: el espectro medido por |H|² de cada shaper. La fase de la propia impresora no se conoce con esta prueba; requiere una medición posterior.",
+    "shaping_explainer": "El input shaping es un filtro anticipativo aplicado sin conexión al movimiento ordenado: cada movimiento se divide en unas pocas copias retrasadas y escaladas (un filtro FIR) que cancelan la energía en la resonancia. Cuesta algo de retardo y de suavizado en las esquinas, y no hay realimentación: depende de que la resonancia siga donde se midió."
   },
   "help": {
     "about": "Acerca de {{topic}}",

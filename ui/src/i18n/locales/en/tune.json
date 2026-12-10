@@ -419,7 +419,14 @@
     "seconds": "{{value}} s",
     "unit_db": "dB",
     "scale_db": "dB, log",
-    "scale_linear": "Linear"
+    "scale_linear": "Linear",
+    "unit_deg": "degrees",
+    "chart_shaper_magnitude": "Shaper response, magnitude",
+    "chart_shaper_phase": "Shaper response, phase",
+    "chart_after_shaping": "Estimated spectrum after shaping",
+    "after_shaping": "{{type}} after shaping",
+    "after_shaping_note": "An estimate of magnitude only: the measured spectrum times each shaper's |H|². The printer's own phase isn't known from this test; it needs a later measurement.",
+    "shaping_explainer": "Input shaping is a feed-forward filter applied offline to the commanded motion: each move is split into a few delayed, scaled copies (an FIR filter) that cancel energy at the resonance. It costs a little delay and corner smoothing, and there is no feedback: it relies on the resonance staying where it was measured."
   },
   "help": {
     "about": "About {{topic}}",

@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { parseResult } from './shaketune'
 import { logTicks, psdDb, shaperDefs, shaperResponse } from './shaper-math'
 
 const zeta = 0.1
@@ -67,5 +69,15 @@ describe('psdDb', () => {
 describe('logTicks', () => {
   it('puts 1, 2, 5 of each decade between the ends', () => {
     expect(logTicks(3, 120)).toEqual([5, 10, 20, 50, 100])
+  })
+})
+
+describe('the input shaper fixture', () => {
+  it("has only shapers this port knows, each notching its own frequency", () => {
+    const raw = JSON.parse(readFileSync(new URL('./fixtures/shaketune/input_shaper.json', import.meta.url), 'utf8'))
+    const r = parseResult(raw)
+    if (r?.tool !== 'input_shaper') throw new Error('not an input shaper result')
+    expect(r.data.shapers.length).toBeGreaterThan(0)
+    for (const s of r.data.shapers) expect(shaperResponse(shaperDefs(s.name, s.freq, r.data.zeta ?? 0.1), [s.freq]).db[0]).toBeLessThan(-6)
   })
 })

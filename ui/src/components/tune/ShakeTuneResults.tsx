@@ -20,7 +20,7 @@ import {
   type VibrationsData,
 } from './shaketune'
 import { t } from '../../i18n'
-import { psdDb } from './shaper-math'
+import { psdDb, shaperDefs, shaperResponse } from './shaper-math'
 
 const hz = (v: number) => `${Math.round(v)}`
 const mmps = (v: number) => `${Math.round(v)}`
@@ -148,6 +148,7 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
       >
         <LineChart x={data.freqs} series={series} marks={marks} hlines={thresholds} xLabel={hz} xMax={maxFreq} height={260} logX={!linear} />
       </ChartFrame>
+      {shown.length > 0 && <ShaperBode data={data} shapers={shown} />}
       {data.shapers.length > 0 && (
         <div className="-mx-2 overflow-x-auto">
           <table className="table text-[12.5px]">
@@ -184,6 +185,54 @@ function InputShaperView({ data, busy }: { data: InputShaperData; busy: boolean 
           <Heatmap matrix={spectro} cols={data.spectrogram.freqs} rows={data.spectrogram.times} xLabel={hz} yLabel={secs} xMax={maxFreq} height={220} />
         </ChartFrame>
       )}
+    </>
+  )
+}
+
+/**
+ * Each shaper's own response H(f) as a Bode plot (magnitude in dB, phase in degrees, over log frequency), and the
+ * spectrum after shaping estimated as PSD·|H|². Only magnitude: the printer's own phase needs a measurement we don't
+ * have yet.
+ */
+function ShaperBode({ data, shapers }: { data: InputShaperData; shapers: FittedShaper[] }) {
+  const zeta = data.zeta ?? 0.1 // Klipper's DEFAULT_DAMPING_RATIO
+  const curves = useMemo(
+    () =>
+      shapers.map((s, i) => {
+        let r = null
+        try {
+          r = shaperResponse(shaperDefs(s.name, s.freq, zeta), data.freqs)
+        } catch {
+          // A shaper this view doesn't know is left out.
+        }
+        return { name: s.name.toUpperCase(), color: SERIES[(i + 1) % SERIES.length], r }
+      }),
+    [shapers, zeta, data.freqs],
+  )
+  const psd = useMemo(() => psdDb(data.psd.sum), [data.psd.sum])
+  const known = curves.flatMap((c) => (c.r ? [{ ...c, r: c.r }] : []))
+  if (!known.length) return null
+  const maxFreq = data.maxFreq ?? undefined
+  const mag: LineSeries[] = known.map((c) => ({ name: c.name, color: c.color, y: c.r.db }))
+  const phase: LineSeries[] = known.map((c) => ({ name: c.name, color: c.color, y: c.r.phase }))
+  const after: LineSeries[] = [
+    { name: t('tune.shaketune.psd_sum'), color: 'var(--series-7)', y: psd, width: 2 },
+    ...known.map((c) => ({ name: t('tune.shaketune.after_shaping', { type: c.name }), color: c.color, y: psd.map((v, i) => v + c.r.db[i]), dash: true })),
+  ]
+  const legend = (s: LineSeries[]) => s.map((l) => ({ name: l.name, color: l.color, dash: l.dash }))
+  return (
+    <>
+      <ChartFrame title={t('tune.shaketune.chart_shaper_magnitude')} legend={legend(mag)} unit={t('tune.shaketune.unit_db')}>
+        <LineChart x={data.freqs} series={mag} xLabel={hz} xMax={maxFreq} height={200} logX />
+      </ChartFrame>
+      <ChartFrame title={t('tune.shaketune.chart_shaper_phase')} legend={legend(phase)} unit={t('tune.shaketune.unit_deg')}>
+        <LineChart x={data.freqs} series={phase} xLabel={hz} xMax={maxFreq} height={200} logX />
+      </ChartFrame>
+      <ChartFrame title={t('tune.shaketune.chart_after_shaping')} legend={legend(after)} unit={t('tune.shaketune.unit_db')}>
+        <LineChart x={data.freqs} series={after} xLabel={hz} xMax={maxFreq} height={220} logX />
+      </ChartFrame>
+      <p className="text-[12.5px] text-ink-2">{t('tune.shaketune.after_shaping_note')}</p>
+      <p className="text-[12.5px] text-ink-2">{t('tune.shaketune.shaping_explainer')}</p>
     </>
   )
 }
